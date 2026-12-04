@@ -118,8 +118,8 @@ describe("Gemini 3-tier model routing", () => {
     ]);
   });
 
-  it("uses gemini-2.5-pro for Tier 3 deep-dive notes and profile evolution", async () => {
-    expect(GEMINI_MODELS.DEEP).toBe("gemini-2.5-pro");
+  it("uses gemini-3.8-flash for Tier 3 deep-dive notes and profile evolution", async () => {
+    expect(GEMINI_MODELS.DEEP).toBe("gemini-3.8-flash");
 
     const note = await generateDeepNote({
       apiKey: "test-key",
@@ -146,5 +146,49 @@ describe("Gemini 3-tier model routing", () => {
       }),
     });
     expect(evolved).toContain("Cloudflare D1");
+  });
+
+  it("falls back cleanly when primary model returns 404", async () => {
+    const calledUrls: string[] = [];
+    const fallbackFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes("gemini-3.8-flash")) {
+        return new Response("Not Found", { status: 404 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      core: "フォールバック成功。",
+                      takeaway: "404でも壊れない。",
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const note = await generateDeepNote({
+      apiKey: "test-key",
+      interestProfile: "Backend",
+      title: "D1 Internals",
+      summary: "Summary",
+      bodyText: null,
+      fetcher: fallbackFetch,
+    });
+
+    expect(calledUrls).toHaveLength(2);
+    expect(calledUrls[0]).toContain("gemini-3.8-flash");
+    expect(calledUrls[1]).toContain("gemini-2.5-flash");
+    expect(note.core).toBe("フォールバック成功。");
   });
 });
