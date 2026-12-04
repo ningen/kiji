@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "source": {
+    "name": "kiji",
+    "workers_dev": false,
+    "preview_urls": false
+  },
+  "resolved": {
+    "name": "kiji",
+    "workers_dev": false,
+    "preview_urls": false,
+    "account_id": "1f92f9ade0769138711b3c0a47aef2d5",
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "kiji-db",
+        "database_id": "581d54e8-682c-462a-97ad-8e6d9b36ebdc",
+        "migrations_dir": "./db/migrations"
+      }
+    ],
+    "routes": [
+      {
+        "pattern": "kiji.nngn.dev",
+        "custom_domain": true
+      }
+    ]
+  },
+  "text": "// void:published-traffic:v1:eyJ3b3JrZXJzX2RldiI6ZmFsc2UsInByZXZpZXdfdXJscyI6ZmFsc2UsInJvdXRlcyI6W3sicGF0dGVybiI6Imtpamkubm5nbi5kZXYiLCJjdXN0b21fZG9tYWluIjp0cnVlfV19\n{\n  \"name\": \"kiji\",\n  \"workers_dev\": false,\n  \"preview_urls\": false,\n  \"account_id\": \"1f92f9ade0769138711b3c0a47aef2d5\",\n  \"d1_databases\": [\n    {\n      \"binding\": \"DB\",\n      \"database_name\": \"kiji-db\",\n      \"database_id\": \"581d54e8-682c-462a-97ad-8e6d9b36ebdc\",\n      \"migrations_dir\": \"./db/migrations\"\n    }\n  ],\n  \"routes\": [\n    {\n      \"pattern\": \"kiji.nngn.dev\",\n      \"custom_domain\": true\n    }\n  ]\n}\n"
+}
