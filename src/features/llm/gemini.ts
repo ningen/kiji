@@ -1,0 +1,463 @@
+import { z } from "zod";
+import type { ArticleDeepNote } from "../../shared/types";
+
+export const GEMINI_MODELS = {
+  /** Stage 1: Fast filtering, noise removal, and tagging (100 -> 15-20) */
+  FILTER: "gemini-2.5-flash-lite",
+  /** Stage 2: Natural Japanese summary, 1-line reason, and on-demand EN->JA translation */
+  SUMMARY: "gemini-2.5-flash",
+  /** Stage 3: Periodic interest profile evolution and on-demand deep-dive technical notes */
+  DEEP: "gemini-2.5-pro",
+} as const;
+
+export type GeminiModelName =
+  (typeof GEMINI_MODELS)[keyof typeof GEMINI_MODELS];
+
+export class GeminiNotConfiguredError extends Error {
+  constructor() {
+    super("GEMINI_API_KEY is not configured");
+    this.name = "GeminiNotConfiguredError";
+  }
+}
+
+export class GeminiUpstreamError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status = 502) {
+    super(message);
+    this.name = "GeminiUpstreamError";
+    this.status = status;
+  }
+}
+
+async function callGeminiJson<T>(params: {
+  model: GeminiModelName;
+  apiKey: string;
+  prompt: string;
+  responseSchema: Record<string, unknown>;
+  schema: z.ZodType<T>;
+  temperature?: number;
+  fetcher?: typeof fetch;
+}): Promise<T> {
+  const trimmedKey = params.apiKey.trim();
+  if (!trimmedKey) {
+    throw new GeminiNotConfiguredError();
+  }
+
+  const fetcher = params.fetcher ?? fetch;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${params.model}:generateContent`;
+
+  const response = await fetcher(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": trimmedKey,
+    },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: params.prompt }] }],
+      generationConfig: {
+        temperature: params.temperature ?? 0.2,
+        responseMimeType: "application/json",
+        responseSchema: params.responseSchema,
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    throw new GeminiUpstreamError(
+      `Gemini API (${params.model}) error ${response.status}: ${errText.slice(0, 300)}`,
+      response.status >= 500 ? 502 : 400,
+    );
+  }
+
+  const payload = (await response.json()) as {
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string }> };
+    }>;
+  };
+
+  const rawText = payload.candidates?.[0]?.content?.parts
+    ?.map((part) => part.text ?? "")
+    .join("")
+    .trim();
+
+  if (!rawText) {
+    throw new GeminiUpstreamError(`Gemini (${params.model}) returned empty output`);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new GeminiUpstreamError(`Gemini (${params.model}) returned invalid JSON`);
+  }
+
+  const validated = params.schema.safeParse(parsed);
+  if (!validated.success) {
+    throw new GeminiUpstreamError(
+      `Gemini (${params.model}) schema mismatch: ${validated.error.message.slice(0, 200)}`,
+    );
+  }
+  return validated.data;
+}
+
+export interface FilterCandidateInput {
+  idx: number;
+  sourceName: string;
+  title: string;
+  snippet: string;
+  language: "en" | "ja";
+}
+
+export interface FilteredCandidateOutput {
+  idx: number;
+  relevance: number; // 0..100
+  tags: string[]; // 1..3 short tags
+}
+
+const filterResponseSchema = z.object({
+  selected: z.array(
+    z.object({
+      idx: z.number().int(),
+      relevance: z.number(),
+      tags: z.array(z.string()).max(3),
+    }),
+  ),
+});
+
+/**
+ * Tier 1 (gemini-2.5-flash-lite):
+ * Filter ~100 raw candidates down to top N high-signal articles with concise tags.
+ */
+export async function filterAndTagCandidates(params: {
+  apiKey: string;
+  interestProfile: string;
+  tagWeights: Record<string, number>;
+  candidates: FilterCandidateInput[];
+  limit?: number;
+  fetcher?: typeof fetch;
+}): Promise<FilteredCandidateOutput[]> {
+  const limit = params.limit ?? 18;
+  const tagHint = Object.entries(params.tagWeights)
+    .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+    .slice(0, 20)
+    .map(([tag, w]) => `${tag}:${w > 0 ? "+" : ""}${w.toFixed(1)}`)
+    .join(", ");
+
+  const listText = params.candidates
+    .map(
+      (c) =>
+        `[${c.idx}] (${c.sourceName} / ${c.language}) ${c.title}${c.snippet ? ` — ${c.snippet.slice(0, 140)}` : ""}`,
+    )
+    .join("\n");
+
+  const prompt = `あなたは技術記事の一次フィルタリング担当です。
+以下のユーザー興味プロファイルと過去のタグ重みに基づき、候補記事リストからノイズ（入門チュートリアル、単なる資金調達・PRニュース、煽りまとめ、重複トピック）を除外し、最も読む価値が高い上位最大 ${limit} 件を選んでください。
+
+# ユーザー興味プロファイル
+${params.interestProfile}
+
+# 学習済みタグ重み（正=好み、負=スキップ傾向）
+${tagHint || "(まだ学習なし)"}
+
+# 候補記事
+${listText}
+
+# ルール
+- relevance は 0〜100 の整数（高いほどプロファイルに合致）
+- tags は 2〜3 個の短い英語または日本語のカテゴリタグ（例: "Backend", "Cloudflare", "AI Dev", "Architecture", "Design", "UX", "DB", "Performance"）
+- 同一トピックの重複は最も一次情報に近い1件だけ残す
+- relevance 降順で最大 ${limit} 件を返す`;
+
+  const result = await callGeminiJson({
+    model: GEMINI_MODELS.FILTER,
+    apiKey: params.apiKey,
+    prompt,
+    temperature: 0.1,
+    fetcher: params.fetcher,
+    schema: filterResponseSchema,
+    responseSchema: {
+      type: "OBJECT",
+      properties: {
+        selected: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              idx: { type: "INTEGER" },
+              relevance: { type: "INTEGER" },
+              tags: {
+                type: "ARRAY",
+                items: { type: "STRING" },
+              },
+            },
+            required: ["idx", "relevance", "tags"],
+          },
+        },
+      },
+      required: ["selected"],
+    },
+  });
+
+  return result.selected.slice(0, limit).map((item) => ({
+    idx: item.idx,
+    relevance: Math.max(0, Math.min(100, item.relevance)),
+    tags: item.tags
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .slice(0, 3),
+  }));
+}
+
+export interface SummarizeInput {
+  idx: number;
+  sourceName: string;
+  title: string;
+  snippet: string;
+  language: "en" | "ja";
+}
+
+export interface SummarizedOutput {
+  idx: number;
+  titleJa: string;
+  summaryJa: string;
+  whyJa: string;
+}
+
+const summarizeResponseSchema = z.object({
+  items: z.array(
+    z.object({
+      idx: z.number().int(),
+      titleJa: z.string(),
+      summaryJa: z.string(),
+      whyJa: z.string(),
+    }),
+  ),
+});
+
+/**
+ * Tier 2 (gemini-2.5-flash):
+ * Generate natural Japanese title, 2-3 line summary, and 1-line selection reason.
+ */
+export async function summarizeSelectedArticles(params: {
+  apiKey: string;
+  interestProfile: string;
+  articles: SummarizeInput[];
+  fetcher?: typeof fetch;
+}): Promise<SummarizedOutput[]> {
+  if (params.articles.length === 0) return [];
+
+  const listText = params.articles
+    .map(
+      (a) =>
+        `[${a.idx}] (${a.sourceName} / ${a.language})\nTitle: ${a.title}\nExcerpt: ${a.snippet.slice(0, 500)}`,
+    )
+    .join("\n\n");
+
+  const prompt = `あなたは落ち着いた編集者として、技術記事を日本語で簡潔に要約します。
+煽り表現や絵文字、「この記事では〜」のような冗長な前置きは避け、紙の雑誌の短い紹介文のように自然な日本語で書いてください。
+
+# ユーザー興味プロファイル
+${params.interestProfile}
+
+# 対象記事
+${listText}
+
+# 出力ルール
+- titleJa: 英語タイトルは自然な日本語に意訳（技術固有名詞は英語のまま可）。日本語タイトルはそのまま活かす。
+- summaryJa: 2〜3文（100〜160文字程度）の簡潔な日本語要約。中身と論点が具体的に伝わるように書く。
+- whyJa: 選んだ理由を1行（20〜38文字程度、体言止めまたは簡潔な言い切り。例:「バックエンドのDB設計・Cloudflare実運用に直結」）。`;
+
+  const result = await callGeminiJson({
+    model: GEMINI_MODELS.SUMMARY,
+    apiKey: params.apiKey,
+    prompt,
+    temperature: 0.25,
+    fetcher: params.fetcher,
+    schema: summarizeResponseSchema,
+    responseSchema: {
+      type: "OBJECT",
+      properties: {
+        items: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              idx: { type: "INTEGER" },
+              titleJa: { type: "STRING" },
+              summaryJa: { type: "STRING" },
+              whyJa: { type: "STRING" },
+            },
+            required: ["idx", "titleJa", "summaryJa", "whyJa"],
+          },
+        },
+      },
+      required: ["items"],
+    },
+  });
+
+  return result.items;
+}
+
+const translateResponseSchema = z.object({
+  translatedHtml: z.string(),
+});
+
+/**
+ * Tier 2 (gemini-2.5-flash):
+ * On-demand translation of extracted English article HTML into clean Japanese HTML.
+ */
+export async function translateArticleHtml(params: {
+  apiKey: string;
+  title: string;
+  contentHtml: string;
+  fetcher?: typeof fetch;
+}): Promise<string> {
+  // Trim very long articles so Workers latency stays well within bounds
+  const truncatedHtml = params.contentHtml.slice(0, 28_000);
+
+  const prompt = `以下の英語技術記事のHTML本文を、自然で読みやすい日本語に翻訳してください。
+
+# ルール
+- HTML構造（h2, h3, p, ul, ol, li, blockquote, pre, code, a, strong, em, img）をそのまま維持すること
+- <pre> や <code> 内のソースコード・コマンド・識別子は翻訳せずそのまま残すこと
+- 技術用語は無理に日本語化せず、日本のエンジニアが普段使う自然な表現にすること
+- 余計な前置きや注釈は付けず、翻訳後のHTMLのみを返すこと
+
+# 記事タイトル
+${params.title}
+
+# 原文HTML
+${truncatedHtml}`;
+
+  const result = await callGeminiJson({
+    model: GEMINI_MODELS.SUMMARY,
+    apiKey: params.apiKey,
+    prompt,
+    temperature: 0.15,
+    fetcher: params.fetcher,
+    schema: translateResponseSchema,
+    responseSchema: {
+      type: "OBJECT",
+      properties: {
+        translatedHtml: { type: "STRING" },
+      },
+      required: ["translatedHtml"],
+    },
+  });
+
+  return result.translatedHtml;
+}
+
+const deepNoteResponseSchema = z.object({
+  core: z.string(),
+  takeaway: z.string(),
+});
+
+/**
+ * Tier 3 (gemini-2.5-pro):
+ * On-demand deep-dive technical note (要点 + 設計・実務への持ち帰り).
+ */
+export async function generateDeepNote(params: {
+  apiKey: string;
+  interestProfile: string;
+  title: string;
+  summary: string;
+  bodyText: string | null;
+  fetcher?: typeof fetch;
+}): Promise<ArticleDeepNote> {
+  const excerpt = params.bodyText
+    ? params.bodyText.slice(0, 12_000)
+    : params.summary;
+
+  const prompt = `あなたは経験豊富なプリンシパルエンジニアとして、以下の記事から実務に効く深掘り技術メモを作成してください。
+絵文字や過剰な箇条書きは使わず、静かで密度の高い文章にしてください。
+
+# 読者の興味プロファイル
+${params.interestProfile}
+
+# 記事タイトル
+${params.title}
+
+# 記事内容
+${excerpt}
+
+# 出力
+- core（要点）: 記事の核心となる設計判断・技術的トレードオフを2〜3文（120〜200文字程度）で整理。
+- takeaway（設計・実務への持ち帰り）: 読者のバックエンド設計・AI開発ワークフロー・UI審美眼のいずれかにどう活かせるかを2〜3文（120〜200文字程度）で具体化。`;
+
+  return callGeminiJson({
+    model: GEMINI_MODELS.DEEP,
+    apiKey: params.apiKey,
+    prompt,
+    temperature: 0.3,
+    fetcher: params.fetcher,
+    schema: deepNoteResponseSchema,
+    responseSchema: {
+      type: "OBJECT",
+      properties: {
+        core: { type: "STRING" },
+        takeaway: { type: "STRING" },
+      },
+      required: ["core", "takeaway"],
+    },
+  });
+}
+
+const profileUpdateResponseSchema = z.object({
+  interestText: z.string(),
+});
+
+/**
+ * Tier 3 (gemini-2.5-pro):
+ * Evolve the natural-language interest profile based on recent swipe history.
+ */
+export async function evolveInterestProfile(params: {
+  apiKey: string;
+  currentProfile: string;
+  savedExamples: Array<{ title: string; source: string; tags: string[] }>;
+  skippedExamples: Array<{ title: string; source: string; tags: string[] }>;
+  fetcher?: typeof fetch;
+}): Promise<string> {
+  const savedText = params.savedExamples
+    .map((a) => `- [${a.source}] ${a.title} (${a.tags.join(", ")})`)
+    .join("\n");
+  const skippedText = params.skippedExamples
+    .map((a) => `- [${a.source}] ${a.title} (${a.tags.join(", ")})`)
+    .join("\n");
+
+  const prompt = `以下の現在の「興味プロファイル」と直近のスワイプ履歴（保存＝好み、スキップ＝興味薄）をもとに、興味プロファイルを静かに微調整して更新してください。
+
+# 現在の興味プロファイル
+${params.currentProfile}
+
+# 最近保存した記事
+${savedText || "(なし)"}
+
+# 最近スキップした記事
+${skippedText || "(なし)"}
+
+# ルール
+- 元の構造（「関心領域:」「避けたいもの:」の2セクション構成、簡潔な箇条書き）を維持する
+- 既存の軸を壊さず、履歴から読み取れる明確な傾向だけを自然に反映する
+- 全体で350文字以内に収め、読みやすく簡潔に保つ`;
+
+  const result = await callGeminiJson({
+    model: GEMINI_MODELS.DEEP,
+    apiKey: params.apiKey,
+    prompt,
+    temperature: 0.25,
+    fetcher: params.fetcher,
+    schema: profileUpdateResponseSchema,
+    responseSchema: {
+      type: "OBJECT",
+      properties: {
+        interestText: { type: "STRING" },
+      },
+      required: ["interestText"],
+    },
+  });
+
+  return result.interestText.trim();
+}

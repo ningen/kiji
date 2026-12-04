@@ -1,0 +1,261 @@
+import { db, eq } from "void/db";
+import * as schema from "../../../db/schema";
+import type { CollectResultDto } from "../../shared/types";
+import {
+  DEFAULT_PROFILE_ID,
+  ensureSeeded,
+  getProfileRow,
+  getSourcesList,
+} from "../../server/bootstrap";
+import {
+  filterAndTagCandidates,
+  summarizeSelectedArticles,
+} from "../llm/gemini";
+import { computePersonalizedScore } from "../personalization/scoring";
+import {
+  fetchAllEnabledCandidates,
+  type RawCandidateArticle,
+} from "./fetchers";
+
+async function hashUrl(url: string): Promise<string> {
+  const bytes = new TextEncoder().encode(url);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .slice(0, 12)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function fallbackTagsForSource(sourceId: string): string[] {
+  switch (sourceId) {
+    case "hn":
+      return ["Engineering", "Tech"];
+    case "hatena":
+      return ["Tech", "Web"];
+    case "zenn":
+      return ["Dev", "Engineering"];
+    case "official_infra":
+      return ["Backend", "Cloudflare"];
+    case "official_design":
+      return ["Design", "Architecture"];
+    case "github_trending":
+      return ["OSS", "Dev"];
+    default:
+      return ["Tech"];
+  }
+}
+
+export async function runCollectionPipeline(params: {
+  geminiApiKey?: string;
+  targetCount?: number;
+  fetcher?: typeof fetch;
+}): Promise<CollectResultDto> {
+  await ensureSeeded();
+
+  const targetCount = params.targetCount ?? 15;
+  const now = new Date().toISOString();
+  const [profileRow, sourceList, tagWeightRows, existingUrlRows] =
+    await Promise.all([
+      getProfileRow(),
+      getSourcesList(),
+      db.select().from(schema.tagWeights),
+      db.select({ url: schema.articles.url }).from(schema.articles),
+    ]);
+
+  const enabledSourceIds = new Set(
+    sourceList.filter((s) => s.enabled).map((s) => s.id),
+  );
+  const sourceWeightMap = new Map(sourceList.map((s) => [s.id, s.weight]));
+  const tagWeights: Record<string, number> = {};
+  for (const row of tagWeightRows) {
+    tagWeights[row.tag] = row.weight;
+  }
+  const existingUrls = new Set(existingUrlRows.map((r) => r.url));
+
+  // 1. Fetch fresh candidates from all enabled sources
+  const rawCandidates = await fetchAllEnabledCandidates(
+    enabledSourceIds,
+    params.fetcher,
+  );
+  const freshCandidates = rawCandidates.filter((c) => !existingUrls.has(c.url));
+
+  if (freshCandidates.length === 0) {
+    await db
+      .update(schema.profile)
+      .set({ lastCollectedAt: now, updatedAt: now })
+      .where(eq(schema.profile.id, DEFAULT_PROFILE_ID));
+
+    return {
+      fetchedCandidates: rawCandidates.length,
+      selectedCount: 0,
+      insertedCount: 0,
+      usedGemini: false,
+      lastCollectedAt: now,
+    };
+  }
+
+  const trimmedKey = params.geminiApiKey?.trim() || "";
+  let usedGemini = false;
+
+  interface EnrichedArticle {
+    candidate: RawCandidateArticle;
+    titleJa: string;
+    summaryJa: string;
+    whyJa: string;
+    tags: string[];
+    score: number;
+  }
+
+  let enriched: EnrichedArticle[] = [];
+
+  if (trimmedKey) {
+    try {
+      // Stage 1: Tier 1 (gemini-2.5-flash-lite) — filter & tag
+      const filtered = await filterAndTagCandidates({
+        apiKey: trimmedKey,
+        interestProfile: profileRow.interestText,
+        tagWeights,
+        candidates: freshCandidates.map((c, idx) => ({
+          idx,
+          sourceName: c.sourceName,
+          title: c.title,
+          snippet: c.snippet,
+          language: c.language,
+        })),
+        limit: targetCount,
+        fetcher: params.fetcher,
+      });
+
+      const validFiltered = filtered
+        .filter((f) => f.idx >= 0 && f.idx < freshCandidates.length)
+        .map((f) => {
+          const candidate = freshCandidates[f.idx]!;
+          const personalizedScore = computePersonalizedScore({
+            baseRelevance: f.relevance,
+            tags: f.tags,
+            tagWeights,
+            sourceWeight: sourceWeightMap.get(candidate.sourceId) ?? 0,
+          });
+          return {
+            idx: f.idx,
+            candidate,
+            tags: f.tags.length > 0 ? f.tags : fallbackTagsForSource(candidate.sourceId),
+            score: personalizedScore,
+          };
+        })
+        .sort((a, b) => b.score - a.score)
+        .slice(0, targetCount);
+
+      // Stage 2: Tier 2 (gemini-2.5-flash) — Japanese summary & 1-line why
+      const summarized = await summarizeSelectedArticles({
+        apiKey: trimmedKey,
+        interestProfile: profileRow.interestText,
+        articles: validFiltered.map((item) => ({
+          idx: item.idx,
+          sourceName: item.candidate.sourceName,
+          title: item.candidate.title,
+          snippet: item.candidate.snippet,
+          language: item.candidate.language,
+        })),
+        fetcher: params.fetcher,
+      });
+
+      const summaryMap = new Map(summarized.map((s) => [s.idx, s]));
+
+      enriched = validFiltered.map((item) => {
+        const sum = summaryMap.get(item.idx);
+        return {
+          candidate: item.candidate,
+          titleJa: sum?.titleJa?.trim() || item.candidate.title,
+          summaryJa:
+            sum?.summaryJa?.trim() ||
+            item.candidate.snippet.slice(0, 180) ||
+            item.candidate.title,
+          whyJa:
+            sum?.whyJa?.trim() || `${item.candidate.sourceName} の注目記事`,
+          tags: item.tags,
+          score: item.score,
+        };
+      });
+
+      usedGemini = true;
+    } catch {
+      // Fall back cleanly if Gemini call fails so the feed never breaks
+      enriched = [];
+    }
+  }
+
+  if (enriched.length === 0) {
+    // Non-LLM fallback (when GEMINI_API_KEY is unset or upstream fails)
+    enriched = freshCandidates.slice(0, targetCount).map((candidate) => {
+      const tags = fallbackTagsForSource(candidate.sourceId);
+      const score = computePersonalizedScore({
+        baseRelevance: Math.round(candidate.baseSignal * 70 + 20),
+        tags,
+        tagWeights,
+        sourceWeight: sourceWeightMap.get(candidate.sourceId) ?? 0,
+      });
+      return {
+        candidate,
+        titleJa: candidate.title,
+        summaryJa: candidate.snippet.slice(0, 180) || candidate.title,
+        whyJa: `${candidate.sourceName} の新着ピックアップ`,
+        tags,
+        score,
+      };
+    });
+  }
+
+  let insertedCount = 0;
+  for (const item of enriched) {
+    const id = await hashUrl(item.candidate.url);
+    try {
+      await db
+        .insert(schema.articles)
+        .values({
+          id,
+          url: item.candidate.url,
+          sourceId: item.candidate.sourceId,
+          sourceName: item.candidate.sourceName,
+          originalTitle: item.candidate.title,
+          titleJa: item.titleJa,
+          summaryJa: item.summaryJa,
+          whyJa: item.whyJa,
+          tagsJson: JSON.stringify(item.tags.slice(0, 3)),
+          language: item.candidate.language,
+          publishedAt: item.candidate.publishedAt,
+          collectedAt: now,
+          score: item.score,
+          status: "unread",
+          decidedAt: null,
+          rssContentHtml: item.candidate.rssContentHtml,
+          contentHtml: null,
+          contentText: null,
+          contentStatus: "pending",
+          translatedHtml: null,
+          deepCoreJa: null,
+          deepTakeawayJa: null,
+        })
+        .onConflictDoNothing();
+      insertedCount++;
+    } catch {
+      // ignore duplicate race
+    }
+  }
+
+  await db
+    .update(schema.profile)
+    .set({
+      lastCollectedAt: now,
+      updatedAt: now,
+    })
+    .where(eq(schema.profile.id, DEFAULT_PROFILE_ID));
+
+  return {
+    fetchedCandidates: rawCandidates.length,
+    selectedCount: enriched.length,
+    insertedCount,
+    usedGemini,
+    lastCollectedAt: now,
+  };
+}
