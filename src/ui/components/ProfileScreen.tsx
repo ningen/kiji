@@ -81,20 +81,24 @@ export function ProfileScreen({
 
           <div className="source-list">
             {sources.map((src) => (
-              <div className="source-row" key={src.id}>
-                <div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={src.enabled}
+                aria-label={src.name}
+                className="source-row"
+                key={src.id}
+                onClick={() => onToggleSource(src.id, !src.enabled)}
+              >
+                <span className="source-row-label">
                   <span className="source-name">{src.name}</span>
                   <span className="source-kind">{src.kind}</span>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={src.enabled}
-                  aria-label={src.name}
+                </span>
+                <span
                   className={`toggle${src.enabled ? " on" : ""}`}
-                  onClick={() => onToggleSource(src.id, !src.enabled)}
+                  aria-hidden="true"
                 />
-              </div>
+              </button>
             ))}
           </div>
 

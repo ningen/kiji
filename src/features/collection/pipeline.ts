@@ -17,6 +17,7 @@ import {
   fetchAllEnabledCandidates,
   type RawCandidateArticle,
 } from "./fetchers";
+import { prefetchPendingEnglishArticles } from "./prefetch";
 
 async function hashUrl(url: string): Promise<string> {
   const bytes = new TextEncoder().encode(url);
@@ -50,11 +51,41 @@ export async function runCollectionPipeline(params: {
   geminiApiKey?: string;
   targetCount?: number;
   fetcher?: typeof fetch;
+  prefetchMode?: "sync" | "background" | "none";
+  waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<CollectResultDto> {
   await ensureSeeded();
 
   const targetCount = params.targetCount ?? 15;
+  const prefetchMode = params.prefetchMode ?? "sync";
   const now = new Date().toISOString();
+
+  const triggerPrefetch = async (apiKey: string, priorityIds: string[]) => {
+    if (!apiKey || prefetchMode === "none") return;
+
+    if (prefetchMode === "background" && params.waitUntil) {
+      params.waitUntil(
+        prefetchPendingEnglishArticles({
+          apiKey,
+          priorityIds,
+          maxArticles: 15,
+          concurrency: 3,
+          timeBudgetMs: 45_000,
+          fetcher: params.fetcher,
+        }).catch(() => undefined),
+      );
+      return;
+    }
+
+    await prefetchPendingEnglishArticles({
+      apiKey,
+      priorityIds,
+      maxArticles: prefetchMode === "sync" ? 15 : 6,
+      concurrency: 3,
+      timeBudgetMs: prefetchMode === "sync" ? 55_000 : 18_000,
+      fetcher: params.fetcher,
+    });
+  };
   const [profileRow, sourceList, tagWeightRows, existingUrlRows] =
     await Promise.all([
       getProfileRow(),
@@ -101,6 +132,7 @@ export async function runCollectionPipeline(params: {
       if (backfilled.updatedCount > 0) {
         usedGemini = true;
       }
+      await triggerPrefetch(trimmedKey, []);
     }
 
     await db
@@ -252,6 +284,7 @@ export async function runCollectionPipeline(params: {
   }
 
   let insertedCount = 0;
+  const insertedIds: string[] = [];
   for (const item of enriched) {
     const id = await hashUrl(item.candidate.url);
     try {
@@ -283,6 +316,7 @@ export async function runCollectionPipeline(params: {
         })
         .onConflictDoNothing();
       insertedCount++;
+      insertedIds.push(id);
     } catch {
       // ignore duplicate race
     }
@@ -303,6 +337,9 @@ export async function runCollectionPipeline(params: {
       fetcher: params.fetcher,
       maxCount: 20,
     });
+
+    // Pre-extract and pre-translate English articles to Japanese for instant Reader opening
+    await triggerPrefetch(trimmedKey, insertedIds);
   }
 
   await db

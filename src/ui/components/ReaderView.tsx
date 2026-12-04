@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpRight, Check, X } from "lucide-react";
 import { formatRelativeTime } from "../../shared/time";
 import type { ArticleCardDto, ArticleContentDto } from "../../shared/types";
@@ -19,12 +19,10 @@ export function ReaderView({
 }: ReaderViewProps) {
   const [content, setContent] = useState<ArticleContentDto | null>(null);
   const [loading, setLoading] = useState(true);
-  const [lang, setLang] = useState<"en" | "ja">("ja");
   const [translating, setTranslating] = useState(false);
   const [translateError, setTranslateError] = useState<string | null>(null);
   const [titleJa, setTitleJa] = useState(article.titleJa);
 
-  const userSelectedLangRef = useRef(false);
   const onTitleTranslatedRef = useRef(onTitleTranslated);
   onTitleTranslatedRef.current = onTitleTranslated;
 
@@ -32,13 +30,35 @@ export function ReaderView({
     setTitleJa(article.titleJa);
   }, [article.id, article.titleJa]);
 
+  const runOnDemandTranslate = useCallback(
+    async (articleId: string, currentTitle: string, isCancelled?: () => boolean) => {
+      setTranslating(true);
+      setTranslateError(null);
+      try {
+        const res = await kijiApi.translateArticle(articleId);
+        if (isCancelled?.()) return;
+        setContent((prev) =>
+          prev ? { ...prev, translatedHtml: res.translatedHtml } : prev,
+        );
+        if (res.titleJa && res.titleJa.trim() && res.titleJa !== currentTitle) {
+          setTitleJa(res.titleJa);
+          onTitleTranslatedRef.current?.(articleId, res.titleJa);
+        }
+      } catch {
+        if (isCancelled?.()) return;
+        setTranslateError("本文の日本語翻訳に失敗しました");
+      } finally {
+        if (!isCancelled?.()) setTranslating(false);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     let cancelled = false;
-    userSelectedLangRef.current = false;
     setLoading(true);
     setTranslating(false);
     setTranslateError(null);
-    setLang("ja");
 
     kijiApi
       .getArticleContent(article.id)
@@ -47,36 +67,18 @@ export function ReaderView({
         setContent(data);
         setLoading(false);
 
-        const shouldAutoTranslate =
+        const needsOnDemandTranslation =
           article.language === "en" &&
           data.contentStatus === "extracted" &&
           Boolean(data.contentHtml) &&
           !data.translatedHtml;
 
-        if (!shouldAutoTranslate) return;
-
-        setTranslating(true);
-        try {
-          const res = await kijiApi.translateArticle(article.id);
-          if (cancelled) return;
-          setContent((prev) =>
-            prev ? { ...prev, translatedHtml: res.translatedHtml } : prev,
+        if (needsOnDemandTranslation) {
+          await runOnDemandTranslate(
+            article.id,
+            article.titleJa,
+            () => cancelled,
           );
-          if (res.titleJa && res.titleJa.trim() && res.titleJa !== article.titleJa) {
-            setTitleJa(res.titleJa);
-            onTitleTranslatedRef.current?.(article.id, res.titleJa);
-          }
-          if (!userSelectedLangRef.current) {
-            setLang("ja");
-          }
-        } catch {
-          if (cancelled) return;
-          if (!userSelectedLangRef.current) {
-            setLang("en");
-          }
-          setTranslateError("翻訳できなかったため原文を表示しています");
-        } finally {
-          if (!cancelled) setTranslating(false);
         }
       })
       .catch(() => {
@@ -95,58 +97,22 @@ export function ReaderView({
     return () => {
       cancelled = true;
     };
-  }, [article.id, article.language, article.url]);
-
-  const handleSelectEn = () => {
-    userSelectedLangRef.current = true;
-    setLang("en");
-  };
-
-  const handleSelectJa = async () => {
-    userSelectedLangRef.current = true;
-    if (!content || content.contentStatus !== "extracted") return;
-    if (content.translatedHtml) {
-      setTranslateError(null);
-      setLang("ja");
-      return;
-    }
-
-    setLang("ja");
-    setTranslating(true);
-    setTranslateError(null);
-    try {
-      const res = await kijiApi.translateArticle(article.id);
-      setContent((prev) =>
-        prev ? { ...prev, translatedHtml: res.translatedHtml } : prev,
-      );
-      if (res.titleJa && res.titleJa.trim() && res.titleJa !== titleJa) {
-        setTitleJa(res.titleJa);
-        onTitleTranslatedRef.current?.(article.id, res.titleJa);
-      }
-      setLang("ja");
-    } catch {
-      setLang("en");
-      setTranslateError("翻訳できなかったため原文を表示しています");
-    } finally {
-      setTranslating(false);
-    }
-  };
-
-  const canToggleLang =
-    article.language === "en" &&
-    content?.contentStatus === "extracted" &&
-    Boolean(content.contentHtml);
+  }, [article.id, article.language, article.titleJa, article.url, runOnDemandTranslate]);
 
   const awaitingJaTranslation =
-    article.language === "en" &&
-    lang === "ja" &&
-    translating &&
-    !content?.translatedHtml;
+    article.language === "en" && translating && !content?.translatedHtml;
 
   const displayHtml =
-    lang === "ja" && content?.translatedHtml
-      ? content.translatedHtml
+    article.language === "en"
+      ? content?.translatedHtml ?? null
       : content?.contentHtml ?? null;
+
+  const canRetryTranslation =
+    article.language === "en" &&
+    content?.contentStatus === "extracted" &&
+    Boolean(content.contentHtml) &&
+    !content.translatedHtml &&
+    !translating;
 
   return (
     <div className="reader-overlay" role="region" aria-label="本文リーダー">
@@ -160,27 +126,7 @@ export function ReaderView({
           <ArrowLeft size={19} strokeWidth={1.8} />
         </button>
 
-        {canToggleLang ? (
-          <div className="lang-toggle" role="group" aria-label="表示言語">
-            <button
-              type="button"
-              className={`lang-btn${lang === "en" ? " active" : ""}`}
-              onClick={handleSelectEn}
-            >
-              EN
-            </button>
-            <button
-              type="button"
-              className={`lang-btn${lang === "ja" ? " active" : ""}`}
-              onClick={handleSelectJa}
-              disabled={translating}
-            >
-              {translating ? "…" : "JA"}
-            </button>
-          </div>
-        ) : (
-          <div />
-        )}
+        <div className="reader-header-source">{article.sourceName}</div>
 
         <a
           className="reader-icon-btn"
@@ -197,13 +143,7 @@ export function ReaderView({
         <div className="reader-meta">
           {article.sourceName} · {formatRelativeTime(article.publishedAt)}
         </div>
-        <h1 className="reader-title">
-          {lang === "en" && article.language === "en"
-            ? article.originalTitle
-            : titleJa}
-        </h1>
-
-        {translateError && <p className="subtle-note">{translateError}</p>}
+        <h1 className="reader-title">{titleJa}</h1>
 
         {loading ? (
           <p className="subtle-note">本文を読み込み中…</p>
@@ -216,6 +156,11 @@ export function ReaderView({
           />
         ) : (
           <div className="reader-fallback">
+            {translateError && (
+              <p className="subtle-note" style={{ marginTop: 0, marginBottom: 12 }}>
+                {translateError}
+              </p>
+            )}
             <div className="reader-fallback-label">要約</div>
             <p className="sheet-text">{article.summaryJa}</p>
             {article.deepNote && (
@@ -229,6 +174,15 @@ export function ReaderView({
               </>
             )}
             <div className="sheet-cta">
+              {canRetryTranslation && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => void runOnDemandTranslate(article.id, titleJa)}
+                >
+                  翻訳を再試行
+                </button>
+              )}
               <a
                 className="btn-primary"
                 href={article.url}

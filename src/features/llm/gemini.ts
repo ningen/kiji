@@ -47,6 +47,7 @@ async function callGeminiJson<T>(params: {
   responseSchema: Record<string, unknown>;
   schema: z.ZodType<T>;
   temperature?: number;
+  timeoutMs?: number;
   fetcher?: typeof fetch;
 }): Promise<T> {
   const trimmedKey = params.apiKey.trim();
@@ -78,6 +79,9 @@ async function callGeminiJson<T>(params: {
           responseSchema: params.responseSchema,
         },
       }),
+      ...(params.timeoutMs
+        ? { signal: AbortSignal.timeout(params.timeoutMs) }
+        : {}),
     });
 
     if (res.ok) {
@@ -427,6 +431,7 @@ export async function translateArticleHtml(params: {
   apiKey: string;
   title: string;
   contentHtml: string;
+  timeoutMs?: number;
   fetcher?: typeof fetch;
 }): Promise<TranslatedArticleOutput> {
   // Trim very long articles so Workers latency stays well within bounds
@@ -452,6 +457,7 @@ ${truncatedHtml}`;
     apiKey: params.apiKey,
     prompt,
     temperature: 0.15,
+    timeoutMs: params.timeoutMs,
     fetcher: params.fetcher,
     schema: translateResponseSchema,
     responseSchema: {
