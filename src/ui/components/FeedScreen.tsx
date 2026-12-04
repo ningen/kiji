@@ -154,6 +154,7 @@ export function FeedScreen({
                 setDragState({ dx: 0, dy: 0, dragging: false })
               }
             >
+              <span className="card-bookmark" aria-hidden="true" />
               <div
                 className="card-stamp keep"
                 style={{ opacity: keepStampOpacity }}
