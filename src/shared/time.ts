@@ -1,18 +1,3 @@
-const MONTHS_SHORT = [
-  "JAN",
-  "FEB",
-  "MAR",
-  "APR",
-  "MAY",
-  "JUN",
-  "JUL",
-  "AUG",
-  "SEP",
-  "OCT",
-  "NOV",
-  "DEC",
-] as const;
-
 export function getJstParts(date: Date = new Date()): {
   year: number;
   month: number;
@@ -43,7 +28,7 @@ export function getJstParts(date: Date = new Date()): {
 
 export function formatHeaderDate(date: Date = new Date()): string {
   const { month, day } = getJstParts(date);
-  return `${MONTHS_SHORT[Math.max(0, month - 1)]} ${day}`;
+  return `${month}月${day}日`;
 }
 
 export function formatJstTime(iso: string | null): string {
@@ -66,7 +51,7 @@ export function formatRelativeTime(
   const diffHours = Math.floor(diffMin / 60);
   if (diffHours < 24) return `${diffHours}h`;
   const diffDays = Math.floor(diffHours / 24);
-  if (diffDays === 1) return "Yesterday";
+  if (diffDays === 1) return "昨日";
   return `${diffDays}d`;
 }
 
@@ -74,9 +59,9 @@ export function formatSavedDateGroup(
   iso: string | null,
   now: Date = new Date(),
 ): string {
-  if (!iso) return "TODAY";
+  if (!iso) return "今日";
   const target = new Date(iso);
-  if (Number.isNaN(target.getTime())) return "TODAY";
+  if (Number.isNaN(target.getTime())) return "今日";
 
   const today = getJstParts(now);
   const item = getJstParts(target);
@@ -85,7 +70,7 @@ export function formatSavedDateGroup(
   const itemKey = Date.UTC(item.year, item.month - 1, item.day);
   const diffDays = Math.round((todayKey - itemKey) / 86_400_000);
 
-  if (diffDays <= 0) return "TODAY";
-  if (diffDays === 1) return "YESTERDAY";
-  return `${MONTHS_SHORT[Math.max(0, item.month - 1)]} ${item.day}`;
+  if (diffDays <= 0) return "今日";
+  if (diffDays === 1) return "昨日";
+  return `${item.month}月${item.day}日`;
 }

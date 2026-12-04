@@ -1,15 +1,12 @@
 import { useRef, useState } from "react";
-import { Check, Undo2, X } from "lucide-react";
 import { formatRelativeTime } from "../../shared/time";
 import type { ArticleCardDto } from "../../shared/types";
 
 interface FeedScreenProps {
   cards: ArticleCardDto[];
   loading: boolean;
-  canUndo: boolean;
   collecting: boolean;
   onSwipe: (article: ArticleCardDto, action: "save" | "skip") => void;
-  onUndo: () => void;
   onSelectCard: (article: ArticleCardDto) => void;
   onCollectNow: () => void;
 }
@@ -17,10 +14,8 @@ interface FeedScreenProps {
 export function FeedScreen({
   cards,
   loading,
-  canUndo,
   collecting,
   onSwipe,
-  onUndo,
   onSelectCard,
   onCollectNow,
 }: FeedScreenProps) {
@@ -196,36 +191,6 @@ export function FeedScreen({
             </article>
           </>
         )}
-      </div>
-
-      <div className="actions">
-        <button
-          type="button"
-          className="act-btn skip"
-          aria-label="スキップ"
-          disabled={!topCard || Boolean(exitingDir)}
-          onClick={() => commitSwipe("skip")}
-        >
-          <X size={20} strokeWidth={1.8} />
-        </button>
-        <button
-          type="button"
-          className="act-btn small"
-          aria-label="元に戻す"
-          disabled={!canUndo}
-          onClick={onUndo}
-        >
-          <Undo2 size={16} strokeWidth={1.8} />
-        </button>
-        <button
-          type="button"
-          className="act-btn keep"
-          aria-label="保存"
-          disabled={!topCard || Boolean(exitingDir)}
-          onClick={() => commitSwipe("save")}
-        >
-          <Check size={20} strokeWidth={1.8} />
-        </button>
       </div>
     </div>
   );

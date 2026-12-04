@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Sparkles, X } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import { formatRelativeTime } from "../../shared/time";
 import type { ArticleCardDto, ArticleDeepNote } from "../../shared/types";
 import { kijiApi } from "../lib/api";
@@ -82,7 +82,6 @@ export function DetailSheet({
   // Header & handle pointer drag / tap to close
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!article) return;
-    if ((e.target as HTMLElement).closest(".sheet-close-btn")) return;
     const fromHandle = Boolean(
       (e.target as HTMLElement).closest(".sheet-handle-btn"),
     );
@@ -188,7 +187,6 @@ export function DetailSheet({
           onPointerUp={handleHeaderPointerEnd}
           onPointerCancel={handleHeaderPointerEnd}
         >
-          <div className="sheet-header-spacer" aria-hidden="true" />
           <button
             type="button"
             className="sheet-handle-btn"
@@ -201,15 +199,6 @@ export function DetailSheet({
             }}
           >
             <span className="sheet-handle" />
-          </button>
-          <button
-            type="button"
-            className="sheet-close-btn"
-            onClick={onClose}
-            aria-label="閉じる"
-          >
-            <X size={15} strokeWidth={1.9} />
-            <span>閉じる</span>
           </button>
         </div>
 

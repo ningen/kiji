@@ -218,19 +218,19 @@ export default function IndexPage() {
   }, [tab, cards, sheetArticle, readerArticle, handleSwipe]);
 
   const headerTitle =
-    tab === "feed" ? dateLabel : tab === "saved" ? "SAVED" : "PROFILE";
+    tab === "feed" ? dateLabel : tab === "saved" ? "保存した記事" : "設定";
 
   const headerMeta =
     tab === "feed"
       ? cards.length > 0
         ? `${completedCount + 1} / ${Math.max(totalCount, completedCount + cards.length)}`
         : totalCount > 0
-          ? "Done"
+          ? "完了"
           : "0"
       : tab === "saved"
-        ? String(savedItems.length)
+        ? `${savedItems.length}件`
         : profile?.lastCollectedAt
-          ? `Updated ${formatJstTime(profile.lastCollectedAt)}`
+          ? `更新 ${formatJstTime(profile.lastCollectedAt)}`
           : "—";
 
   return (
@@ -238,17 +238,27 @@ export default function IndexPage() {
       <div className="app">
         <header className="topbar">
           <div className="topbar-title">{headerTitle}</div>
-          <div className="topbar-meta">{headerMeta}</div>
+          <div className="topbar-right">
+            {tab === "feed" && history.length > 0 && (
+              <button
+                type="button"
+                className="topbar-undo"
+                onClick={() => void handleUndo()}
+                aria-label="直前のスワイプを戻す"
+              >
+                戻す
+              </button>
+            )}
+            <div className="topbar-meta">{headerMeta}</div>
+          </div>
         </header>
 
         {tab === "feed" && (
           <FeedScreen
             cards={cards}
             loading={loading}
-            canUndo={history.length > 0}
             collecting={collecting}
             onSwipe={handleSwipe}
-            onUndo={handleUndo}
             onSelectCard={setSheetArticle}
             onCollectNow={handleCollectNow}
           />
@@ -303,7 +313,7 @@ export default function IndexPage() {
             onClick={() => setTab("feed")}
           >
             <Newspaper size={20} strokeWidth={1.75} />
-            <span>Feed</span>
+            <span>今日</span>
           </button>
           <button
             type="button"
@@ -311,7 +321,7 @@ export default function IndexPage() {
             onClick={() => setTab("saved")}
           >
             <Bookmark size={20} strokeWidth={1.75} />
-            <span>Saved</span>
+            <span>保存</span>
           </button>
           <button
             type="button"
@@ -319,7 +329,7 @@ export default function IndexPage() {
             onClick={() => setTab("profile")}
           >
             <SlidersHorizontal size={20} strokeWidth={1.75} />
-            <span>Profile</span>
+            <span>設定</span>
           </button>
         </nav>
       </div>

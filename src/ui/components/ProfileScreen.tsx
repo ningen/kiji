@@ -48,7 +48,7 @@ export function ProfileScreen({
       <div className="scroll-area">
         <div className="section">
           <div className="section-head">
-            <span className="section-title">Interest Profile</span>
+            <span className="section-title">興味プロファイル</span>
             <button
               type="button"
               className="section-action"
@@ -68,7 +68,7 @@ export function ProfileScreen({
 
         <div className="section">
           <div className="section-head">
-            <span className="section-title">Sources</span>
+            <span className="section-title">購読ソース</span>
             <button
               type="button"
               className="section-action"
@@ -79,25 +79,16 @@ export function ProfileScreen({
             </button>
           </div>
 
-          <div className="source-list">
+          <div className="source-chips" role="group" aria-label="購読ソース">
             {sources.map((src) => (
               <button
                 type="button"
-                role="switch"
-                aria-checked={src.enabled}
-                aria-label={src.name}
-                className="source-row"
+                aria-pressed={src.enabled}
+                className={`source-chip${src.enabled ? " on" : ""}`}
                 key={src.id}
                 onClick={() => onToggleSource(src.id, !src.enabled)}
               >
-                <span className="source-row-label">
-                  <span className="source-name">{src.name}</span>
-                  <span className="source-kind">{src.kind}</span>
-                </span>
-                <span
-                  className={`toggle${src.enabled ? " on" : ""}`}
-                  aria-hidden="true"
-                />
+                {src.name}
               </button>
             ))}
           </div>
