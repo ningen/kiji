@@ -7,8 +7,18 @@ export const GEMINI_MODELS = {
   /** Stage 2: Natural Japanese summary, 1-line reason, and on-demand EN->JA translation */
   SUMMARY: "gemini-2.5-flash",
   /** Stage 3: Periodic interest profile evolution and on-demand deep-dive technical notes */
-  DEEP: "gemini-2.5-pro",
+  DEEP: "gemini-3.8-flash",
 } as const;
+
+const MODEL_FALLBACKS: Record<GeminiModelName, readonly string[]> = {
+  [GEMINI_MODELS.FILTER]: [
+    GEMINI_MODELS.FILTER,
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash",
+  ],
+  [GEMINI_MODELS.SUMMARY]: [GEMINI_MODELS.SUMMARY, "gemini-3.8-flash"],
+  [GEMINI_MODELS.DEEP]: [GEMINI_MODELS.DEEP, "gemini-2.5-flash"],
+};
 
 export type GeminiModelName =
   (typeof GEMINI_MODELS)[keyof typeof GEMINI_MODELS];
@@ -45,29 +55,50 @@ async function callGeminiJson<T>(params: {
   }
 
   const fetcher = params.fetcher ?? fetch;
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${params.model}:generateContent`;
+  const candidateModels = MODEL_FALLBACKS[params.model] ?? [params.model];
 
-  const response = await fetcher(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": trimmedKey,
-    },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: params.prompt }] }],
-      generationConfig: {
-        temperature: params.temperature ?? 0.2,
-        responseMimeType: "application/json",
-        responseSchema: params.responseSchema,
+  let response: Response | null = null;
+  let activeModel: string = params.model;
+  let lastErrorText = "";
+
+  for (const modelName of candidateModels) {
+    activeModel = modelName;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
+    const res = await fetcher(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": trimmedKey,
       },
-    }),
-  });
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: params.prompt }] }],
+        generationConfig: {
+          temperature: params.temperature ?? 0.2,
+          responseMimeType: "application/json",
+          responseSchema: params.responseSchema,
+        },
+      }),
+    });
 
-  if (!response.ok) {
-    const errText = await response.text().catch(() => "");
+    if (res.ok) {
+      response = res;
+      break;
+    }
+
+    lastErrorText = await res.text().catch(() => "");
+    // Retry next fallback model only on 404 (model unavailable / deprecated)
+    if (res.status !== 404) {
+      throw new GeminiUpstreamError(
+        `Gemini API (${modelName}) error ${res.status}: ${lastErrorText.slice(0, 300)}`,
+        res.status >= 500 ? 502 : 400,
+      );
+    }
+  }
+
+  if (!response) {
     throw new GeminiUpstreamError(
-      `Gemini API (${params.model}) error ${response.status}: ${errText.slice(0, 300)}`,
-      response.status >= 500 ? 502 : 400,
+      `Gemini API (${activeModel}) error 404: ${lastErrorText.slice(0, 300)}`,
+      502,
     );
   }
 
