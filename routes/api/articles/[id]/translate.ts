@@ -6,9 +6,14 @@ import {
   GeminiNotConfiguredError,
   GeminiUpstreamError,
   translateArticleHtml,
+  translateArticleTitlesToJa,
 } from "../../../../src/features/llm/gemini";
 import { extractArticleContent } from "../../../../src/features/reader/extractor";
 import { sanitizeReaderHtml } from "../../../../src/features/reader/sanitize";
+import {
+  hasJapaneseText,
+  needsJapaneseTitle,
+} from "../../../../src/shared/language";
 
 export const POST = defineHandler(async (c) => {
   const id = c.req.param("id");
@@ -27,9 +32,36 @@ export const POST = defineHandler(async (c) => {
     return c.json({ error: "Article not found" }, 404);
   }
 
-  // Return cached translation if already generated
+  // Return cached translation if already generated (backfilling titleJa if still English)
   if (article.translatedHtml) {
-    return { translatedHtml: article.translatedHtml, cached: true };
+    let titleJa = article.titleJa;
+    if (needsJapaneseTitle(article) && env.GEMINI_API_KEY?.trim()) {
+      try {
+        const translatedTitles = await translateArticleTitlesToJa({
+          apiKey: env.GEMINI_API_KEY,
+          articles: [
+            {
+              idx: 0,
+              sourceName: article.sourceName,
+              title: article.originalTitle,
+              summary: article.summaryJa,
+            },
+          ],
+        });
+        const candidateTitle = translatedTitles[0]?.titleJa?.trim();
+        if (candidateTitle && hasJapaneseText(candidateTitle)) {
+          titleJa = candidateTitle;
+          await db
+            .update(schema.articles)
+            .set({ titleJa })
+            .where(eq(schema.articles.id, id));
+        }
+      } catch {
+        // Keep cached body usable even if title backfill fails
+      }
+    }
+
+    return { translatedHtml: article.translatedHtml, titleJa, cached: true };
   }
 
   let contentHtml = article.contentHtml;
@@ -57,19 +89,29 @@ export const POST = defineHandler(async (c) => {
   }
 
   try {
-    const rawTranslated = await translateArticleHtml({
+    const translated = await translateArticleHtml({
       apiKey: env.GEMINI_API_KEY ?? "",
       title: article.originalTitle,
       contentHtml,
     });
-    const safeHtml = sanitizeReaderHtml(rawTranslated, article.url);
+    const safeHtml = sanitizeReaderHtml(translated.translatedHtml, article.url);
+    const shouldUpdateTitle =
+      needsJapaneseTitle(article) &&
+      Boolean(translated.titleJa) &&
+      hasJapaneseText(translated.titleJa);
+    const nextTitleJa = shouldUpdateTitle
+      ? translated.titleJa
+      : article.titleJa;
 
     await db
       .update(schema.articles)
-      .set({ translatedHtml: safeHtml })
+      .set({
+        translatedHtml: safeHtml,
+        ...(shouldUpdateTitle ? { titleJa: nextTitleJa } : {}),
+      })
       .where(eq(schema.articles.id, id));
 
-    return { translatedHtml: safeHtml, cached: false };
+    return { translatedHtml: safeHtml, titleJa: nextTitleJa, cached: false };
   } catch (err) {
     if (err instanceof GeminiNotConfiguredError) {
       return c.json({ error: "GEMINI_API_KEY が未設定です" }, 503);

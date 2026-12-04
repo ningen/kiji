@@ -133,6 +133,19 @@ export default function IndexPage() {
     [],
   );
 
+  const handleTitleTranslated = useCallback(
+    (articleId: string, nextTitleJa: string) => {
+      const patch = (item: ArticleCardDto): ArticleCardDto =>
+        item.id === articleId ? { ...item, titleJa: nextTitleJa } : item;
+
+      setCards((prev) => prev.map(patch));
+      setSavedItems((prev) => prev.map(patch));
+      setSheetArticle((prev) => (prev ? patch(prev) : null));
+      setReaderArticle((prev) => (prev ? patch(prev) : null));
+    },
+    [],
+  );
+
   const handleSaveProfile = useCallback(async (interestText: string) => {
     const res = await kijiApi.updateProfile(interestText);
     setProfile(res.profile);
@@ -279,6 +292,7 @@ export default function IndexPage() {
               setReaderArticle(null);
               void handleSwipe(article, action);
             }}
+            onTitleTranslated={handleTitleTranslated}
           />
         )}
 

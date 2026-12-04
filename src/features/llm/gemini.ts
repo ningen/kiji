@@ -265,7 +265,7 @@ ${params.interestProfile}
 ${listText}
 
 # 出力ルール
-- titleJa: 英語タイトルは自然な日本語に意訳（技術固有名詞は英語のまま可）。日本語タイトルはそのまま活かす。
+- titleJa: 英語など非日本語のタイトルは必ず自然な日本語に意訳すること（技術固有名詞・製品名・OSS名は英語のまま残してよいが、タイトル全体が英語のみにならないように自然な日本語にする）。すでに日本語のタイトルはそのまま活かす。
 - summaryJa: 2〜3文（100〜160文字程度）の簡潔な日本語要約。中身と論点が具体的に伝わるように書く。
 - whyJa: 選んだ理由を1行（20〜38文字程度、体言止めまたは簡潔な言い切り。例:「バックエンドのDB設計・Cloudflare実運用に直結」）。`;
 
@@ -300,27 +300,112 @@ ${listText}
   return result.items;
 }
 
-const translateResponseSchema = z.object({
-  translatedHtml: z.string(),
+export interface TranslateTitleInput {
+  idx: number;
+  sourceName: string;
+  title: string;
+  summary?: string;
+}
+
+export interface TranslatedTitleOutput {
+  idx: number;
+  titleJa: string;
+}
+
+const translateTitlesResponseSchema = z.object({
+  items: z.array(
+    z.object({
+      idx: z.number().int(),
+      titleJa: z.string(),
+    }),
+  ),
 });
 
 /**
  * Tier 2 (gemini-2.5-flash):
- * On-demand translation of extracted English article HTML into clean Japanese HTML.
+ * Batch-translate existing non-Japanese article titles into natural Japanese.
+ */
+export async function translateArticleTitlesToJa(params: {
+  apiKey: string;
+  articles: TranslateTitleInput[];
+  fetcher?: typeof fetch;
+}): Promise<TranslatedTitleOutput[]> {
+  if (params.articles.length === 0) return [];
+
+  const listText = params.articles
+    .map(
+      (a) =>
+        `[${a.idx}] (${a.sourceName}) ${a.title}${a.summary ? `\nSummary: ${a.summary.slice(0, 200)}` : ""}`,
+    )
+    .join("\n\n");
+
+  const prompt = `あなたは技術雑誌の編集者です。以下の英語・非日本語の技術記事タイトルを、自然で簡潔な日本語タイトルに翻訳してください。
+
+# 対象記事
+${listText}
+
+# ルール
+- 技術固有名詞・製品名・OSS名（例: Cloudflare, SQLite, Rust, React）は英語のまま残してよい
+- タイトル全体が英語のみにならないよう、必ず自然な日本語を含めること
+- 煽り表現や絵文字、余計な記号は付けず、簡潔で落ち着いた日本語にする`;
+
+  const result = await callGeminiJson({
+    model: GEMINI_MODELS.SUMMARY,
+    apiKey: params.apiKey,
+    prompt,
+    temperature: 0.2,
+    fetcher: params.fetcher,
+    schema: translateTitlesResponseSchema,
+    responseSchema: {
+      type: "OBJECT",
+      properties: {
+        items: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              idx: { type: "INTEGER" },
+              titleJa: { type: "STRING" },
+            },
+            required: ["idx", "titleJa"],
+          },
+        },
+      },
+      required: ["items"],
+    },
+  });
+
+  return result.items;
+}
+
+const translateResponseSchema = z.object({
+  titleJa: z.string(),
+  translatedHtml: z.string(),
+});
+
+export interface TranslatedArticleOutput {
+  titleJa: string;
+  translatedHtml: string;
+}
+
+/**
+ * Tier 2 (gemini-2.5-flash):
+ * On-demand translation of extracted English article title and HTML into clean Japanese.
  */
 export async function translateArticleHtml(params: {
   apiKey: string;
   title: string;
   contentHtml: string;
   fetcher?: typeof fetch;
-}): Promise<string> {
+}): Promise<TranslatedArticleOutput> {
   // Trim very long articles so Workers latency stays well within bounds
   const truncatedHtml = params.contentHtml.slice(0, 28_000);
 
-  const prompt = `以下の英語技術記事のHTML本文を、自然で読みやすい日本語に翻訳してください。
+  const prompt = `以下の英語技術記事のタイトルとHTML本文を、自然で読みやすい日本語に翻訳してください。
 
 # ルール
-- HTML構造（h2, h3, p, ul, ol, li, blockquote, pre, code, a, strong, em, img）をそのまま維持すること
+- titleJa: 記事タイトルの自然な日本語訳（技術固有名詞・製品名は英語のまま可。すでに日本語ならそのまま）
+- translatedHtml: HTML構造（h2, h3, p, ul, ol, li, blockquote, pre, code, a, strong, em, img）をそのまま維持すること
 - <pre> や <code> 内のソースコード・コマンド・識別子は翻訳せずそのまま残すこと
 - 技術用語は無理に日本語化せず、日本のエンジニアが普段使う自然な表現にすること
 - 余計な前置きや注釈は付けず、翻訳後のHTMLのみを返すこと
@@ -341,13 +426,17 @@ ${truncatedHtml}`;
     responseSchema: {
       type: "OBJECT",
       properties: {
+        titleJa: { type: "STRING" },
         translatedHtml: { type: "STRING" },
       },
-      required: ["translatedHtml"],
+      required: ["titleJa", "translatedHtml"],
     },
   });
 
-  return result.translatedHtml;
+  return {
+    titleJa: result.titleJa.trim(),
+    translatedHtml: result.translatedHtml,
+  };
 }
 
 const deepNoteResponseSchema = z.object({

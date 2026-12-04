@@ -6,6 +6,7 @@ import {
   generateDeepNote,
   summarizeSelectedArticles,
   translateArticleHtml,
+  translateArticleTitlesToJa,
 } from "../src/features/llm/gemini";
 
 function makeMockGeminiFetch(
@@ -89,10 +90,32 @@ describe("Gemini 3-tier model routing", () => {
       title: "D1 Internals",
       contentHtml: "<p>Hello world</p>",
       fetcher: makeMockGeminiFetch(GEMINI_MODELS.SUMMARY, {
+        titleJa: "D1 の内部設計",
         translatedHtml: "<p>こんにちは世界</p>",
       }),
     });
-    expect(translated).toBe("<p>こんにちは世界</p>");
+    expect(translated).toEqual({
+      titleJa: "D1 の内部設計",
+      translatedHtml: "<p>こんにちは世界</p>",
+    });
+
+    const translatedTitles = await translateArticleTitlesToJa({
+      apiKey: "test-key",
+      articles: [
+        {
+          idx: 0,
+          sourceName: "Hacker News",
+          title: "SQLite at the Edge",
+          summary: "エッジでのSQLite運用解説。",
+        },
+      ],
+      fetcher: makeMockGeminiFetch(GEMINI_MODELS.SUMMARY, {
+        items: [{ idx: 0, titleJa: "エッジ環境での SQLite 運用" }],
+      }),
+    });
+    expect(translatedTitles).toEqual([
+      { idx: 0, titleJa: "エッジ環境での SQLite 運用" },
+    ]);
   });
 
   it("uses gemini-2.5-pro for Tier 3 deep-dive notes and profile evolution", async () => {

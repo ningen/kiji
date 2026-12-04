@@ -1,4 +1,4 @@
-import { db, eq } from "void/db";
+import { db, desc, eq, inArray } from "void/db";
 import * as schema from "../../../db/schema";
 import type { CollectResultDto } from "../../shared/types";
 import {
@@ -12,6 +12,7 @@ import {
   summarizeSelectedArticles,
 } from "../llm/gemini";
 import { computePersonalizedScore } from "../personalization/scoring";
+import { backfillJapaneseArticles } from "./backfill";
 import {
   fetchAllEnabledCandidates,
   type RawCandidateArticle,
@@ -79,7 +80,29 @@ export async function runCollectionPipeline(params: {
   );
   const freshCandidates = rawCandidates.filter((c) => !existingUrls.has(c.url));
 
+  const trimmedKey = params.geminiApiKey?.trim() || "";
+  let usedGemini = false;
+
   if (freshCandidates.length === 0) {
+    if (trimmedKey) {
+      const existingActive = await db
+        .select()
+        .from(schema.articles)
+        .where(inArray(schema.articles.status, ["unread", "saved"]))
+        .orderBy(desc(schema.articles.collectedAt))
+        .limit(40);
+      const backfilled = await backfillJapaneseArticles({
+        rows: existingActive,
+        apiKey: trimmedKey,
+        interestProfile: profileRow.interestText,
+        fetcher: params.fetcher,
+        maxCount: 20,
+      });
+      if (backfilled.updatedCount > 0) {
+        usedGemini = true;
+      }
+    }
+
     await db
       .update(schema.profile)
       .set({ lastCollectedAt: now, updatedAt: now })
@@ -89,13 +112,17 @@ export async function runCollectionPipeline(params: {
       fetchedCandidates: rawCandidates.length,
       selectedCount: 0,
       insertedCount: 0,
-      usedGemini: false,
+      usedGemini,
       lastCollectedAt: now,
     };
   }
 
-  const trimmedKey = params.geminiApiKey?.trim() || "";
-  let usedGemini = false;
+  interface SelectedCandidate {
+    idx: number;
+    candidate: RawCandidateArticle;
+    tags: string[];
+    score: number;
+  }
 
   interface EnrichedArticle {
     candidate: RawCandidateArticle;
@@ -106,7 +133,7 @@ export async function runCollectionPipeline(params: {
     score: number;
   }
 
-  let enriched: EnrichedArticle[] = [];
+  let selectedCandidates: SelectedCandidate[] = [];
 
   if (trimmedKey) {
     try {
@@ -126,7 +153,7 @@ export async function runCollectionPipeline(params: {
         fetcher: params.fetcher,
       });
 
-      const validFiltered = filtered
+      selectedCandidates = filtered
         .filter((f) => f.idx >= 0 && f.idx < freshCandidates.length)
         .map((f) => {
           const candidate = freshCandidates[f.idx]!;
@@ -139,18 +166,44 @@ export async function runCollectionPipeline(params: {
           return {
             idx: f.idx,
             candidate,
-            tags: f.tags.length > 0 ? f.tags : fallbackTagsForSource(candidate.sourceId),
+            tags:
+              f.tags.length > 0
+                ? f.tags
+                : fallbackTagsForSource(candidate.sourceId),
             score: personalizedScore,
           };
         })
         .sort((a, b) => b.score - a.score)
         .slice(0, targetCount);
+    } catch {
+      selectedCandidates = [];
+    }
+  }
 
-      // Stage 2: Tier 2 (gemini-2.5-flash) — Japanese summary & 1-line why
+  if (selectedCandidates.length === 0) {
+    selectedCandidates = freshCandidates
+      .slice(0, targetCount)
+      .map((candidate, idx) => {
+        const tags = fallbackTagsForSource(candidate.sourceId);
+        const score = computePersonalizedScore({
+          baseRelevance: Math.round(candidate.baseSignal * 70 + 20),
+          tags,
+          tagWeights,
+          sourceWeight: sourceWeightMap.get(candidate.sourceId) ?? 0,
+        });
+        return { idx, candidate, tags, score };
+      });
+  }
+
+  let enriched: EnrichedArticle[] = [];
+
+  if (trimmedKey) {
+    try {
+      // Stage 2: Tier 2 (gemini-2.5-flash) — Japanese title, summary & 1-line why
       const summarized = await summarizeSelectedArticles({
         apiKey: trimmedKey,
         interestProfile: profileRow.interestText,
-        articles: validFiltered.map((item) => ({
+        articles: selectedCandidates.map((item) => ({
           idx: item.idx,
           sourceName: item.candidate.sourceName,
           title: item.candidate.title,
@@ -162,7 +215,7 @@ export async function runCollectionPipeline(params: {
 
       const summaryMap = new Map(summarized.map((s) => [s.idx, s]));
 
-      enriched = validFiltered.map((item) => {
+      enriched = selectedCandidates.map((item) => {
         const sum = summaryMap.get(item.idx);
         return {
           candidate: item.candidate,
@@ -187,23 +240,15 @@ export async function runCollectionPipeline(params: {
 
   if (enriched.length === 0) {
     // Non-LLM fallback (when GEMINI_API_KEY is unset or upstream fails)
-    enriched = freshCandidates.slice(0, targetCount).map((candidate) => {
-      const tags = fallbackTagsForSource(candidate.sourceId);
-      const score = computePersonalizedScore({
-        baseRelevance: Math.round(candidate.baseSignal * 70 + 20),
-        tags,
-        tagWeights,
-        sourceWeight: sourceWeightMap.get(candidate.sourceId) ?? 0,
-      });
-      return {
-        candidate,
-        titleJa: candidate.title,
-        summaryJa: candidate.snippet.slice(0, 180) || candidate.title,
-        whyJa: `${candidate.sourceName} の新着ピックアップ`,
-        tags,
-        score,
-      };
-    });
+    enriched = selectedCandidates.map((item) => ({
+      candidate: item.candidate,
+      titleJa: item.candidate.title,
+      summaryJa:
+        item.candidate.snippet.slice(0, 180) || item.candidate.title,
+      whyJa: `${item.candidate.sourceName} の新着ピックアップ`,
+      tags: item.tags,
+      score: item.score,
+    }));
   }
 
   let insertedCount = 0;
@@ -241,6 +286,23 @@ export async function runCollectionPipeline(params: {
     } catch {
       // ignore duplicate race
     }
+  }
+
+  if (trimmedKey) {
+    // Backfill any previously stored unread/saved English articles lacking Japanese titles
+    const existingActive = await db
+      .select()
+      .from(schema.articles)
+      .where(inArray(schema.articles.status, ["unread", "saved"]))
+      .orderBy(desc(schema.articles.collectedAt))
+      .limit(40);
+    await backfillJapaneseArticles({
+      rows: existingActive,
+      apiKey: trimmedKey,
+      interestProfile: profileRow.interestText,
+      fetcher: params.fetcher,
+      maxCount: 20,
+    });
   }
 
   await db
