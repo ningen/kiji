@@ -1,6 +1,8 @@
 import { defineHandler } from "void";
 import { db, desc, eq } from "void/db";
+import { env } from "void/env";
 import * as schema from "../../db/schema";
+import { backfillJapaneseArticles } from "../../src/features/collection/backfill";
 import {
   ensureSeeded,
   getProfileRow,
@@ -38,7 +40,14 @@ export const GET = defineHandler(async (): Promise<FeedResponseDto> => {
     );
   }).length;
 
-  const cards = unreadRows.map(mapArticleRowToDto);
+  const { rows: localizedRows } = await backfillJapaneseArticles({
+    rows: unreadRows,
+    apiKey: env.GEMINI_API_KEY,
+    interestProfile: profileRow.interestText,
+    maxCount: 15,
+  });
+
+  const cards = localizedRows.map(mapArticleRowToDto);
 
   return {
     dateLabel: formatHeaderDate(),

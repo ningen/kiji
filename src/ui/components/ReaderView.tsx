@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpRight, Check, X } from "lucide-react";
 import { formatRelativeTime } from "../../shared/time";
 import type { ArticleCardDto, ArticleContentDto } from "../../shared/types";
@@ -8,30 +8,75 @@ interface ReaderViewProps {
   article: ArticleCardDto;
   onClose: () => void;
   onDecision: (article: ArticleCardDto, action: "save" | "skip") => void;
+  onTitleTranslated?: (articleId: string, titleJa: string) => void;
 }
 
-export function ReaderView({ article, onClose, onDecision }: ReaderViewProps) {
+export function ReaderView({
+  article,
+  onClose,
+  onDecision,
+  onTitleTranslated,
+}: ReaderViewProps) {
   const [content, setContent] = useState<ArticleContentDto | null>(null);
   const [loading, setLoading] = useState(true);
-  const [lang, setLang] = useState<"en" | "ja">(
-    article.language === "ja" ? "ja" : "en",
-  );
+  const [lang, setLang] = useState<"en" | "ja">("ja");
   const [translating, setTranslating] = useState(false);
   const [translateError, setTranslateError] = useState<string | null>(null);
+  const [titleJa, setTitleJa] = useState(article.titleJa);
+
+  const userSelectedLangRef = useRef(false);
+  const onTitleTranslatedRef = useRef(onTitleTranslated);
+  onTitleTranslatedRef.current = onTitleTranslated;
+
+  useEffect(() => {
+    setTitleJa(article.titleJa);
+  }, [article.id, article.titleJa]);
 
   useEffect(() => {
     let cancelled = false;
+    userSelectedLangRef.current = false;
     setLoading(true);
+    setTranslating(false);
     setTranslateError(null);
-    setLang(article.language === "ja" ? "ja" : "en");
+    setLang("ja");
 
     kijiApi
       .getArticleContent(article.id)
-      .then((data) => {
+      .then(async (data) => {
         if (cancelled) return;
         setContent(data);
-        if (article.language === "en" && data.translatedHtml) {
-          setLang("ja");
+        setLoading(false);
+
+        const shouldAutoTranslate =
+          article.language === "en" &&
+          data.contentStatus === "extracted" &&
+          Boolean(data.contentHtml) &&
+          !data.translatedHtml;
+
+        if (!shouldAutoTranslate) return;
+
+        setTranslating(true);
+        try {
+          const res = await kijiApi.translateArticle(article.id);
+          if (cancelled) return;
+          setContent((prev) =>
+            prev ? { ...prev, translatedHtml: res.translatedHtml } : prev,
+          );
+          if (res.titleJa && res.titleJa.trim() && res.titleJa !== article.titleJa) {
+            setTitleJa(res.titleJa);
+            onTitleTranslatedRef.current?.(article.id, res.titleJa);
+          }
+          if (!userSelectedLangRef.current) {
+            setLang("ja");
+          }
+        } catch {
+          if (cancelled) return;
+          if (!userSelectedLangRef.current) {
+            setLang("en");
+          }
+          setTranslateError("翻訳できなかったため原文を表示しています");
+        } finally {
+          if (!cancelled) setTranslating(false);
         }
       })
       .catch(() => {
@@ -44,9 +89,7 @@ export function ReaderView({ article, onClose, onDecision }: ReaderViewProps) {
           contentHtml: null,
           translatedHtml: null,
         });
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        setLoading(false);
       });
 
     return () => {
@@ -54,13 +97,21 @@ export function ReaderView({ article, onClose, onDecision }: ReaderViewProps) {
     };
   }, [article.id, article.language, article.url]);
 
+  const handleSelectEn = () => {
+    userSelectedLangRef.current = true;
+    setLang("en");
+  };
+
   const handleSelectJa = async () => {
+    userSelectedLangRef.current = true;
     if (!content || content.contentStatus !== "extracted") return;
     if (content.translatedHtml) {
+      setTranslateError(null);
       setLang("ja");
       return;
     }
 
+    setLang("ja");
     setTranslating(true);
     setTranslateError(null);
     try {
@@ -68,11 +119,14 @@ export function ReaderView({ article, onClose, onDecision }: ReaderViewProps) {
       setContent((prev) =>
         prev ? { ...prev, translatedHtml: res.translatedHtml } : prev,
       );
+      if (res.titleJa && res.titleJa.trim() && res.titleJa !== titleJa) {
+        setTitleJa(res.titleJa);
+        onTitleTranslatedRef.current?.(article.id, res.titleJa);
+      }
       setLang("ja");
-    } catch (err) {
-      setTranslateError(
-        err instanceof Error ? err.message : "翻訳に失敗しました",
-      );
+    } catch {
+      setLang("en");
+      setTranslateError("翻訳できなかったため原文を表示しています");
     } finally {
       setTranslating(false);
     }
@@ -82,6 +136,12 @@ export function ReaderView({ article, onClose, onDecision }: ReaderViewProps) {
     article.language === "en" &&
     content?.contentStatus === "extracted" &&
     Boolean(content.contentHtml);
+
+  const awaitingJaTranslation =
+    article.language === "en" &&
+    lang === "ja" &&
+    translating &&
+    !content?.translatedHtml;
 
   const displayHtml =
     lang === "ja" && content?.translatedHtml
@@ -105,8 +165,7 @@ export function ReaderView({ article, onClose, onDecision }: ReaderViewProps) {
             <button
               type="button"
               className={`lang-btn${lang === "en" ? " active" : ""}`}
-              onClick={() => setLang("en")}
-              disabled={translating}
+              onClick={handleSelectEn}
             >
               EN
             </button>
@@ -141,13 +200,15 @@ export function ReaderView({ article, onClose, onDecision }: ReaderViewProps) {
         <h1 className="reader-title">
           {lang === "en" && article.language === "en"
             ? article.originalTitle
-            : article.titleJa}
+            : titleJa}
         </h1>
 
         {translateError && <p className="subtle-note">{translateError}</p>}
 
         {loading ? (
           <p className="subtle-note">本文を読み込み中…</p>
+        ) : awaitingJaTranslation ? (
+          <p className="subtle-note">日本語に翻訳中…</p>
         ) : displayHtml ? (
           <div
             className="reader-prose"

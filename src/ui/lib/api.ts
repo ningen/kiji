@@ -83,11 +83,12 @@ export const kijiApi = {
 
   translateArticle(
     id: string,
-  ): Promise<{ translatedHtml: string; cached: boolean }> {
-    return requestJson<{ translatedHtml: string; cached: boolean }>(
-      `/api/articles/${encodeURIComponent(id)}/translate`,
-      { method: "POST" },
-    );
+  ): Promise<{ translatedHtml: string; titleJa?: string; cached: boolean }> {
+    return requestJson<{
+      translatedHtml: string;
+      titleJa?: string;
+      cached: boolean;
+    }>(`/api/articles/${encodeURIComponent(id)}/translate`, { method: "POST" });
   },
 
   generateDeepNote(
