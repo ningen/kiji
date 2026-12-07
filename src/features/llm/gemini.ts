@@ -531,13 +531,14 @@ ${excerpt}
   });
 }
 
-const profileUpdateResponseSchema = z.object({
-  interestText: z.string(),
+const learningSummaryResponseSchema = z.object({
+  learningSummary: z.string(),
 });
 
 /**
- * Tier 3 (gemini-2.5-pro):
- * Evolve the natural-language interest profile based on recent swipe history.
+ * Tier 3:
+ * Generate a calm 1-sentence Japanese summary of recent reading/saving tendencies
+ * WITHOUT silently overwriting the user's explicit structured preferences.
  */
 export async function evolveInterestProfile(params: {
   apiKey: string;
@@ -553,9 +554,9 @@ export async function evolveInterestProfile(params: {
     .map((a) => `- [${a.source}] ${a.title} (${a.tags.join(", ")})`)
     .join("\n");
 
-  const prompt = `以下の現在の「興味プロファイル」と直近のスワイプ履歴（保存＝好み、スキップ＝興味薄）をもとに、興味プロファイルを静かに微調整して更新してください。
+  const prompt = `以下の直近の保存・スキップ履歴から、ユーザーの最近の読書傾向を静かで自然な日本語の1文にまとめてください。
 
-# 現在の興味プロファイル
+# ユーザーの現在の設定（参考）
 ${params.currentProfile}
 
 # 最近保存した記事
@@ -565,9 +566,9 @@ ${savedText || "(なし)"}
 ${skippedText || "(なし)"}
 
 # ルール
-- 元の構造（「関心領域:」「避けたいもの:」の2セクション構成、簡潔な箇条書き）を維持する
-- 既存の軸を壊さず、履歴から読み取れる明確な傾向だけを自然に反映する
-- 全体で350文字以内に収め、読みやすく簡潔に保つ`;
+- 1文（35〜70文字程度）で、具体的によく保存しているテーマやトピックを2つ程度挙げる
+- 例: 「最近は「エッジDB設計」と「エージェント検証」をよく保存しています。」
+- 絵文字や過剰な修飾は使わない`;
 
   const result = await callGeminiJson({
     model: GEMINI_MODELS.DEEP,
@@ -575,15 +576,15 @@ ${skippedText || "(なし)"}
     prompt,
     temperature: 0.25,
     fetcher: params.fetcher,
-    schema: profileUpdateResponseSchema,
+    schema: learningSummaryResponseSchema,
     responseSchema: {
       type: "OBJECT",
       properties: {
-        interestText: { type: "STRING" },
+        learningSummary: { type: "STRING" },
       },
-      required: ["interestText"],
+      required: ["learningSummary"],
     },
   });
 
-  return result.interestText.trim();
+  return result.learningSummary.trim();
 }

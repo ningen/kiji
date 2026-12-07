@@ -3,11 +3,17 @@ import type {
   ArticleContentDto,
   ArticleDeepNote,
   CollectResultDto,
+  DiscoveredFeedDto,
   FeedResponseDto,
+  InterestPreferences,
   ProfileDto,
+  ProfileResponseDto,
   SavedResponseDto,
+  SourceDeliveryMode,
   SourceDto,
+  SourceLanguageHint,
   SwipeAction,
+  TagWeightDto,
 } from "../../shared/types";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -39,27 +45,104 @@ export const kijiApi = {
     return requestJson<SavedResponseDto>("/api/saved");
   },
 
-  getProfile(): Promise<{ profile: ProfileDto; sources: SourceDto[] }> {
-    return requestJson<{ profile: ProfileDto; sources: SourceDto[] }>(
+  getProfile(): Promise<ProfileResponseDto> {
+    return requestJson<ProfileResponseDto>("/api/profile");
+  },
+
+  updatePreferences(
+    preferences: InterestPreferences,
+  ): Promise<{ profile: ProfileDto; tagWeights: TagWeightDto[] }> {
+    return requestJson<{ profile: ProfileDto; tagWeights: TagWeightDto[] }>(
       "/api/profile",
+      {
+        method: "PUT",
+        body: JSON.stringify({ preferences }),
+      },
     );
   },
 
-  updateProfile(interestText: string): Promise<{ profile: ProfileDto }> {
-    return requestJson<{ profile: ProfileDto }>("/api/profile", {
-      method: "PUT",
-      body: JSON.stringify({ interestText }),
+  updateTagAction(params: {
+    action: "pin" | "unpin" | "reset" | "mute" | "reset_all";
+    tag?: string;
+  }): Promise<{ profile: ProfileDto; tagWeights: TagWeightDto[] }> {
+    return requestJson<{ profile: ProfileDto; tagWeights: TagWeightDto[] }>(
+      "/api/profile/tags",
+      {
+        method: "PATCH",
+        body: JSON.stringify(params),
+      },
+    );
+  },
+
+  discoverSource(url: string): Promise<DiscoveredFeedDto> {
+    return requestJson<DiscoveredFeedDto>("/api/sources/discover", {
+      method: "POST",
+      body: JSON.stringify({ url }),
     });
   },
 
-  toggleSource(id: string, enabled: boolean): Promise<{ sources: SourceDto[] }> {
+  addCustomSource(params: {
+    name: string;
+    feedUrl: string;
+    siteUrl?: string | null;
+    deliveryMode: SourceDeliveryMode;
+    languageHint: SourceLanguageHint;
+  }): Promise<{
+    source: SourceDto;
+    sources: SourceDto[];
+    insertedCount: number;
+  }> {
+    return requestJson<{
+      source: SourceDto;
+      sources: SourceDto[];
+      insertedCount: number;
+    }>("/api/sources", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+  },
+
+  updateSource(
+    id: string,
+    patch: {
+      enabled?: boolean;
+      name?: string;
+      deliveryMode?: SourceDeliveryMode;
+      languageHint?: SourceLanguageHint;
+    },
+  ): Promise<{ sources: SourceDto[] }> {
     return requestJson<{ sources: SourceDto[] }>(
       `/api/sources/${encodeURIComponent(id)}`,
       {
         method: "PATCH",
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify(patch),
       },
     );
+  },
+
+  deleteSource(id: string): Promise<{ sources: SourceDto[] }> {
+    return requestJson<{ sources: SourceDto[] }>(
+      `/api/sources/${encodeURIComponent(id)}`,
+      {
+        method: "DELETE",
+      },
+    );
+  },
+
+  retrySource(id: string): Promise<{
+    source: SourceDto;
+    sources: SourceDto[];
+    insertedCount: number;
+    error: string | null;
+  }> {
+    return requestJson<{
+      source: SourceDto;
+      sources: SourceDto[];
+      insertedCount: number;
+      error: string | null;
+    }>(`/api/sources/${encodeURIComponent(id)}/retry`, {
+      method: "POST",
+    });
   },
 
   swipeArticle(
@@ -73,6 +156,27 @@ export const kijiApi = {
         body: JSON.stringify({ action }),
       },
     );
+  },
+
+  sendTopicFeedback(
+    id: string,
+    sentiment: "more" | "less",
+    revert = false,
+  ): Promise<{
+    ok: boolean;
+    tags: string[];
+    delta: number;
+    tagWeights: TagWeightDto[];
+  }> {
+    return requestJson<{
+      ok: boolean;
+      tags: string[];
+      delta: number;
+      tagWeights: TagWeightDto[];
+    }>(`/api/articles/${encodeURIComponent(id)}/feedback`, {
+      method: "POST",
+      body: JSON.stringify({ sentiment, revert }),
+    });
   },
 
   getArticleContent(id: string): Promise<ArticleContentDto> {

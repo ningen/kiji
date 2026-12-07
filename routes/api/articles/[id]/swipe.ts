@@ -4,10 +4,13 @@ import { env } from "void/env";
 import { z } from "zod";
 import * as schema from "../../../../db/schema";
 import { applySwipeLearning } from "../../../../src/features/personalization/scoring";
-import { mapArticleRowToDto } from "../../../../src/server/bootstrap";
+import {
+  getSourcesList,
+  mapArticleRowToDto,
+} from "../../../../src/server/bootstrap";
 
 const swipeBodySchema = z.object({
-  action: z.enum(["save", "skip", "undo"]),
+  action: z.enum(["save", "skip", "undo", "unsave", "mark_read", "mark_unread"]),
 });
 
 export const POST = defineHandler(async (c) => {
@@ -36,12 +39,19 @@ export const POST = defineHandler(async (c) => {
   const now = new Date().toISOString();
   const action = parsed.data.action;
 
-  if (action === "undo") {
+  const sources = await getSourcesList();
+  const sourceMeta = sources.find((s) => s.id === article.sourceId);
+  const meta = sourceMeta
+    ? { isCustom: sourceMeta.isCustom, deliveryMode: sourceMeta.deliveryMode }
+    : undefined;
+
+  if (action === "undo" || action === "unsave") {
     await db
       .update(schema.articles)
       .set({
-        status: "unread",
-        decidedAt: null,
+        status: action === "unsave" ? "skipped" : "unread",
+        isRead: 0,
+        decidedAt: action === "unsave" ? now : null,
       })
       .where(eq(schema.articles.id, id));
 
@@ -52,7 +62,27 @@ export const POST = defineHandler(async (c) => {
       .limit(1);
 
     return {
-      article: mapArticleRowToDto(updated[0]!),
+      article: mapArticleRowToDto(updated[0]!, meta),
+      profileAutoUpdated: false,
+    };
+  }
+
+  if (action === "mark_read" || action === "mark_unread") {
+    await db
+      .update(schema.articles)
+      .set({
+        isRead: action === "mark_read" ? 1 : 0,
+      })
+      .where(eq(schema.articles.id, id));
+
+    const updated = await db
+      .select()
+      .from(schema.articles)
+      .where(eq(schema.articles.id, id))
+      .limit(1);
+
+    return {
+      article: mapArticleRowToDto(updated[0]!, meta),
       profileAutoUpdated: false,
     };
   }
@@ -79,7 +109,7 @@ export const POST = defineHandler(async (c) => {
     .limit(1);
 
   return {
-    article: mapArticleRowToDto(updated[0]!),
+    article: mapArticleRowToDto(updated[0]!, meta),
     profileAutoUpdated,
   };
 });
