@@ -6,6 +6,7 @@ import { backfillJapaneseArticles } from "../../src/features/collection/backfill
 import {
   ensureSeeded,
   getProfileRow,
+  getSourcesList,
   mapArticleRowToDto,
 } from "../../src/server/bootstrap";
 import type { SavedResponseDto } from "../../src/shared/types";
@@ -13,8 +14,9 @@ import type { SavedResponseDto } from "../../src/shared/types";
 export const GET = defineHandler(async (): Promise<SavedResponseDto> => {
   await ensureSeeded();
 
-  const [profileRow, rows] = await Promise.all([
+  const [profileRow, sourceList, rows] = await Promise.all([
     getProfileRow(),
+    getSourcesList(),
     db
       .select()
       .from(schema.articles)
@@ -22,6 +24,8 @@ export const GET = defineHandler(async (): Promise<SavedResponseDto> => {
       .orderBy(desc(schema.articles.decidedAt), desc(schema.articles.collectedAt))
       .limit(100),
   ]);
+
+  const sourceMap = new Map(sourceList.map((s) => [s.id, s]));
 
   const { rows: localizedRows } = await backfillJapaneseArticles({
     rows,
@@ -31,6 +35,14 @@ export const GET = defineHandler(async (): Promise<SavedResponseDto> => {
   });
 
   return {
-    items: localizedRows.map(mapArticleRowToDto),
+    items: localizedRows.map((row) => {
+      const src = sourceMap.get(row.sourceId);
+      return mapArticleRowToDto(
+        row,
+        src
+          ? { isCustom: src.isCustom, deliveryMode: src.deliveryMode }
+          : undefined,
+      );
+    }),
   };
 });

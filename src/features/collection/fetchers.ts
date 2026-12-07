@@ -1,4 +1,6 @@
 import { XMLParser } from "fast-xml-parser";
+import type { SourceDeliveryMode, SourceDto } from "../../shared/types";
+import { safePublicFetch } from "./rss-discovery";
 import {
   DEFAULT_SOURCES,
   type DefaultSourceDefinition,
@@ -15,6 +17,16 @@ export interface RawCandidateArticle {
   language: "en" | "ja";
   publishedAt: string;
   baseSignal: number; // 0..1 normalized source popularity hint
+  deliveryMode?: SourceDeliveryMode;
+  isCustomSource?: boolean;
+}
+
+export interface SourceFetchOutcome {
+  sourceId: string;
+  ok: boolean;
+  error: string | null;
+  fetchedAt: string;
+  itemCount: number;
 }
 
 const FETCH_TIMEOUT_MS = 8_000;
@@ -332,22 +344,112 @@ async function fetchRssEndpoint(
   }
 }
 
-export async function fetchAllEnabledCandidates(
-  enabledSourceIds: Set<string>,
+export async function fetchCustomRssSource(
+  source: Pick<
+    SourceDto,
+    "id" | "name" | "feedUrl" | "deliveryMode" | "languageHint" | "isCustom"
+  >,
   fetcher: typeof fetch = fetch,
-): Promise<RawCandidateArticle[]> {
-  const activeSources: DefaultSourceDefinition[] = DEFAULT_SOURCES.filter((s) =>
+  maxItems = 15,
+): Promise<{ items: RawCandidateArticle[]; outcome: SourceFetchOutcome }> {
+  const fetchedAt = new Date().toISOString();
+  if (!source.feedUrl) {
+    return {
+      items: [],
+      outcome: {
+        sourceId: source.id,
+        ok: false,
+        error: "フィードURLが未設定です",
+        fetchedAt,
+        itemCount: 0,
+      },
+    };
+  }
+
+  try {
+    const { response } = await safePublicFetch(source.feedUrl, {
+      fetcher,
+      timeoutMs: FETCH_TIMEOUT_MS,
+    });
+    if (!response.ok) {
+      return {
+        items: [],
+        outcome: {
+          sourceId: source.id,
+          ok: false,
+          error: `HTTP ${response.status}`,
+          fetchedAt,
+          itemCount: 0,
+        },
+      };
+    }
+
+    const xml = await response.text();
+    const hint = source.languageHint === "ja" ? "ja" : "en";
+    const parsed = parseFeedXml(
+      xml,
+      source.id,
+      {
+        label: source.name,
+        url: source.feedUrl,
+        languageHint: hint,
+      },
+      maxItems,
+    ).map((item) => ({
+      ...item,
+      deliveryMode: source.deliveryMode,
+      isCustomSource: source.isCustom,
+      baseSignal: source.deliveryMode === "always" ? 0.95 : 0.65,
+    }));
+
+    return {
+      items: parsed,
+      outcome: {
+        sourceId: source.id,
+        ok: true,
+        error: null,
+        fetchedAt,
+        itemCount: parsed.length,
+      },
+    };
+  } catch (err) {
+    return {
+      items: [],
+      outcome: {
+        sourceId: source.id,
+        ok: false,
+        error: err instanceof Error ? err.message.slice(0, 120) : "取得失敗",
+        fetchedAt,
+        itemCount: 0,
+      },
+    };
+  }
+}
+
+export async function fetchAllEnabledCandidatesWithOutcomes(
+  enabledSources: SourceDto[],
+  fetcher: typeof fetch = fetch,
+): Promise<{
+  candidates: RawCandidateArticle[];
+  outcomes: SourceFetchOutcome[];
+}> {
+  const enabledSourceIds = new Set(
+    enabledSources.filter((s) => s.enabled).map((s) => s.id),
+  );
+  const customSources = enabledSources.filter(
+    (s) => s.enabled && s.isCustom && s.feedUrl,
+  );
+  const activePresets: DefaultSourceDefinition[] = DEFAULT_SOURCES.filter((s) =>
     enabledSourceIds.has(s.id),
   );
 
-  const tasks: Array<Promise<RawCandidateArticle[]>> = [];
-
-  for (const source of activeSources) {
+  const presetTasks: Array<Promise<RawCandidateArticle[]>> = [];
+  for (const source of activePresets) {
     if (source.id === "hn") {
-      tasks.push(fetchHackerNewsCandidates(fetcher));
+      presetTasks.push(fetchHackerNewsCandidates(fetcher));
     } else if (source.feeds) {
       for (const feed of source.feeds) {
-        tasks.push(
+        presetTasks.push(
           fetchRssEndpoint(
             source.id,
             feed,
@@ -359,25 +461,89 @@ export async function fetchAllEnabledCandidates(
     }
   }
 
-  const settled = await Promise.all(tasks);
-  const seen = new Set<string>();
-  const deduped: RawCandidateArticle[] = [];
+  const customTasks = customSources.map((src) =>
+    fetchCustomRssSource(src, fetcher, 12),
+  );
 
-  for (const batch of settled) {
-    for (const item of batch) {
+  const [presetSettled, customSettled] = await Promise.all([
+    Promise.all(presetTasks),
+    Promise.all(customTasks),
+  ]);
+
+  const seen = new Set<string>();
+  const alwaysItems: RawCandidateArticle[] = [];
+  const curatedItems: RawCandidateArticle[] = [];
+  const outcomes: SourceFetchOutcome[] = [];
+
+  for (const res of customSettled) {
+    outcomes.push(res.outcome);
+    for (const item of res.items) {
       if (seen.has(item.url)) continue;
       seen.add(item.url);
-      deduped.push(item);
+      if (item.deliveryMode === "always") {
+        alwaysItems.push(item);
+      } else {
+        curatedItems.push(item);
+      }
     }
   }
 
-  // Sort newest / highest-signal first and cap at 100 candidates for Tier 1 LLM
-  deduped.sort((a, b) => {
+  for (const batch of presetSettled) {
+    for (const item of batch) {
+      if (seen.has(item.url)) continue;
+      seen.add(item.url);
+      curatedItems.push({
+        ...item,
+        deliveryMode: "curated",
+        isCustomSource: false,
+      });
+    }
+  }
+
+  alwaysItems.sort(
+    (a, b) =>
+      new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime(),
+  );
+
+  curatedItems.sort((a, b) => {
     const timeDiff =
       new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime();
     if (Math.abs(timeDiff) > 48 * 3600_000) return timeDiff;
     return b.baseSignal - a.baseSignal;
   });
 
-  return deduped.slice(0, 100);
+  // Never drop `always` subscribed blog items; cap curated candidates at 100
+  const candidates = [...alwaysItems.slice(0, 30), ...curatedItems.slice(0, 100)];
+  return { candidates, outcomes };
+}
+
+export async function fetchAllEnabledCandidates(
+  enabledSourceIds: Set<string>,
+  fetcher: typeof fetch = fetch,
+  customSources: SourceDto[] = [],
+): Promise<RawCandidateArticle[]> {
+  const pseudoSources: SourceDto[] = [
+    ...DEFAULT_SOURCES.map((s) => ({
+      id: s.id,
+      name: s.name,
+      kind: s.kind,
+      enabled: enabledSourceIds.has(s.id),
+      weight: 0,
+      sortOrder: s.sortOrder,
+      isCustom: false,
+      feedUrl: s.feeds?.[0]?.url ?? null,
+      siteUrl: null,
+      iconUrl: null,
+      deliveryMode: "curated" as const,
+      languageHint: s.languageHint,
+      lastFetchedAt: null,
+      lastError: null,
+    })),
+    ...customSources.filter((s) => s.enabled && enabledSourceIds.has(s.id)),
+  ];
+  const { candidates } = await fetchAllEnabledCandidatesWithOutcomes(
+    pseudoSources,
+    fetcher,
+  );
+  return candidates;
 }

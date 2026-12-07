@@ -142,7 +142,7 @@ describe("Gemini 3-tier model routing", () => {
       ],
       skippedExamples: [],
       fetcher: makeMockGeminiFetch(GEMINI_MODELS.DEEP, {
-        interestText: "関心領域:\n・Backend、Cloudflare D1",
+        learningSummary: "最近は「Cloudflare D1」をよく保存しています。",
       }),
     });
     expect(evolved).toContain("Cloudflare D1");

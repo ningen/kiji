@@ -47,12 +47,12 @@ export function formatRelativeTime(
   if (Number.isNaN(target.getTime())) return "";
   const diffMs = Math.max(0, now.getTime() - target.getTime());
   const diffMin = Math.floor(diffMs / 60_000);
-  if (diffMin < 60) return `${Math.max(1, diffMin)}m`;
+  if (diffMin < 60) return `${Math.max(1, diffMin)}分前`;
   const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return `${diffHours}h`;
+  if (diffHours < 24) return `${diffHours}時間前`;
   const diffDays = Math.floor(diffHours / 24);
   if (diffDays === 1) return "昨日";
-  return `${diffDays}d`;
+  return `${diffDays}日前`;
 }
 
 export function formatSavedDateGroup(

@@ -3,6 +3,8 @@ import { integer, real, sqliteTable, text } from "void/schema-d1";
 export const profile = sqliteTable("profile", {
   id: text("id").primaryKey(),
   interestText: text("interest_text").notNull(),
+  preferencesJson: text("preferences_json"),
+  learningSummary: text("learning_summary"),
   swipesSinceUpdate: integer("swipes_since_update").notNull().default(0),
   lastCollectedAt: text("last_collected_at"),
   lastProfileUpdatedAt: text("last_profile_updated_at"),
@@ -16,6 +18,15 @@ export const sources = sqliteTable("sources", {
   enabled: integer("enabled").notNull().default(1),
   weight: real("weight").notNull().default(0),
   sortOrder: integer("sort_order").notNull().default(0),
+  isCustom: integer("is_custom").notNull().default(0),
+  feedUrl: text("feed_url"),
+  siteUrl: text("site_url"),
+  iconUrl: text("icon_url"),
+  deliveryMode: text("delivery_mode").notNull().default("curated"), // 'always' | 'curated'
+  languageHint: text("language_hint").notNull().default("auto"), // 'ja' | 'en' | 'auto'
+  lastFetchedAt: text("last_fetched_at"),
+  lastError: text("last_error"),
+  etag: text("etag"),
 });
 
 export const articles = sqliteTable("articles", {
@@ -33,6 +44,7 @@ export const articles = sqliteTable("articles", {
   collectedAt: text("collected_at").notNull(),
   score: real("score").notNull().default(0),
   status: text("status").notNull().default("unread"), // 'unread' | 'saved' | 'skipped'
+  isRead: integer("is_read").notNull().default(0),
   decidedAt: text("decided_at"),
   rssContentHtml: text("rss_content_html"),
   contentHtml: text("content_html"),
