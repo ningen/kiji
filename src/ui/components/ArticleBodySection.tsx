@@ -261,8 +261,7 @@ export function ArticleBodySection({
         <div className="reader-lang-toggle">
           <button
             type="button"
-            className="text-link text-link--underline"
-            style={{ minHeight: 34, padding: "4px 0", fontSize: 12 }}
+            className="ghost-pill-btn reader-lang-btn"
             onClick={() => {
               const nextOriginal = !showOriginalEn;
               setShowOriginalEn(nextOriginal);
@@ -332,8 +331,7 @@ export function ArticleBodySection({
             </span>
             <button
               type="button"
-              className="text-link text-link--underline"
-              style={{ minHeight: 36, padding: "4px 0" }}
+              className="pill-btn"
               disabled={feedbackBusy}
               onClick={() => void handleUndoFeedback()}
             >
@@ -346,8 +344,7 @@ export function ArticleBodySection({
             <div className="topic-feedback-actions">
               <button
                 type="button"
-                className="text-link text-link--accent"
-                style={{ minHeight: 36, padding: "4px 0" }}
+                className="pill-btn pill-btn--accent"
                 disabled={feedbackBusy}
                 onClick={() => void handleTopicFeedback("more")}
               >
@@ -355,8 +352,7 @@ export function ArticleBodySection({
               </button>
               <button
                 type="button"
-                className="text-link"
-                style={{ minHeight: 36, padding: "4px 0" }}
+                className="pill-btn pill-btn--coral"
                 disabled={feedbackBusy}
                 onClick={() => void handleTopicFeedback("less")}
               >

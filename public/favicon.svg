@@ -1,8 +1,8 @@
 <svg viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
-  <rect width="512" height="512" fill="#161614"/>
-  <rect x="118" y="96" width="276" height="320" rx="26" fill="#F6F5F1"/>
-  <path d="M294 96 H354 V210 L324 186 L294 210 Z" fill="#235347"/>
-  <rect x="164" y="246" width="140" height="18" rx="9" fill="#161614"/>
-  <rect x="164" y="286" width="184" height="14" rx="7" fill="#161614" opacity="0.24"/>
-  <rect x="164" y="318" width="148" height="14" rx="7" fill="#161614" opacity="0.24"/>
+  <rect width="512" height="512" fill="#1A232C"/>
+  <rect x="112" y="92" width="288" height="328" rx="44" fill="#FFFFFF"/>
+  <path d="M296 92 H356 V214 L326 190 L296 214 Z" fill="#0D9488"/>
+  <rect x="162" y="246" width="144" height="20" rx="10" fill="#1A232C"/>
+  <rect x="162" y="288" width="188" height="16" rx="8" fill="#647485" opacity="0.34"/>
+  <rect x="162" y="324" width="148" height="16" rx="8" fill="#647485" opacity="0.34"/>
 </svg>
