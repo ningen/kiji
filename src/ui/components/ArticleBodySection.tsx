@@ -261,7 +261,7 @@ export function ArticleBodySection({
         <div className="reader-lang-toggle">
           <button
             type="button"
-            className="pill-btn"
+            className="ghost-pill-btn reader-lang-btn"
             onClick={() => {
               const nextOriginal = !showOriginalEn;
               setShowOriginalEn(nextOriginal);

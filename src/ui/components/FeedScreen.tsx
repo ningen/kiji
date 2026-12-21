@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Check,
   ChevronDown,
@@ -218,7 +219,7 @@ export function FeedScreen({
           <span className="reader-bottombar-note">読み終えたら</span>
           <button
             type="button"
-            className="pill-btn pill-btn--teal"
+            className="pill-btn pill-btn--primary"
             onClick={() => {
               setExpanded(false);
               onSwipe(activeArticle, isSavedCurrent ? "save" : "skip");
@@ -327,7 +328,7 @@ export function FeedScreen({
               }`}
             >
               保存
-              <Check size={12} strokeWidth={2.4} />
+              <ArrowRight size={12} strokeWidth={2.2} />
             </span>
           </div>
 
