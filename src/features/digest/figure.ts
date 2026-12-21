@@ -17,6 +17,7 @@ import {
 } from "../../shared/digest";
 
 export const MAX_DIAGRAM_NODES = 6;
+export const MAX_BAR_GROUPS = 2;
 export const MAX_TABLE_ROWS = 5;
 export const MAX_TABLE_COLUMNS = 3;
 export const MAX_TIMELINE_POINTS = 7;
@@ -205,12 +206,15 @@ function cleanBounded(value: unknown, maxChars: number): string {
   return truncateText(cleanText(value), maxChars);
 }
 
-function cleanQuote(value: unknown): string {
-  const text = cleanText(value)
+function cleanQuoteFull(value: unknown): string {
+  return cleanText(value)
     .replace(/^[「『"“”']+/, "")
     .replace(/[」』"“”']+$/, "")
     .trim();
-  return truncateText(text, MAX_QUOTE_CHARS);
+}
+
+function toDisplayQuote(fullQuote: string): string {
+  return truncateText(fullQuote, MAX_QUOTE_CHARS);
 }
 
 export function normalizeForMatch(value: string): string {
@@ -259,13 +263,14 @@ function sanitizeQuotes(
   bodyNorm: string,
 ): string[] {
   const out: string[] = [];
+  const seen: string[] = [];
   for (const raw of rawQuotes ?? []) {
-    const quote = cleanQuote(raw);
-    if (!isQuoteInBody(quote, bodyNorm)) continue;
-    if (out.some((q) => normalizeForMatch(q) === normalizeForMatch(quote))) {
-      continue;
-    }
-    out.push(quote);
+    const fullQuote = cleanQuoteFull(raw);
+    if (!isQuoteInBody(fullQuote, bodyNorm)) continue;
+    const normalized = normalizeForMatch(fullQuote);
+    if (seen.includes(normalized)) continue;
+    seen.push(normalized);
+    out.push(toDisplayQuote(fullQuote));
     if (out.length >= 2) break;
   }
   return out;
@@ -285,11 +290,11 @@ function sanitizeBarGroups(params: {
       const value = rawItem.value;
       if (typeof value !== "number" || !Number.isFinite(value)) continue;
 
-      const quote = cleanQuote(rawItem.quote);
-      if (!isQuoteInBody(quote, params.bodyNorm)) continue;
+      const fullQuote = cleanQuoteFull(rawItem.quote);
+      if (!isQuoteInBody(fullQuote, params.bodyNorm)) continue;
 
       const valueToken = canonicalNumberToken(String(value));
-      const quoteTokens = numberTokenSet(quote);
+      const quoteTokens = numberTokenSet(fullQuote);
       if (!quoteTokens.has(valueToken)) continue;
       if (!params.bodyNums.has(valueToken)) continue;
 
@@ -298,7 +303,7 @@ function sanitizeBarGroups(params: {
         label,
         value,
         ...(unit ? { unit } : {}),
-        quote,
+        quote: toDisplayQuote(fullQuote),
         highlight: rawItem.highlight === true,
       });
       if (items.length >= MAX_DIAGRAM_NODES) break;
@@ -322,7 +327,7 @@ function sanitizeBarGroups(params: {
       ...(unit ? { unit } : {}),
       items,
     });
-    if (groups.length >= 3) break;
+    if (groups.length >= MAX_BAR_GROUPS) break;
   }
   return groups;
 }
@@ -342,10 +347,10 @@ function sanitizeNoneDiagram(params: {
     reason = DEFAULT_NONE_REASON;
   }
 
-  let quote = cleanQuote(raw?.quote);
-  if (!isQuoteInBody(quote, bodyNorm)) {
-    quote = fallbackQuoteFromSummary(fallback);
-  }
+  const fullQuote = cleanQuoteFull(raw?.quote);
+  const quote = isQuoteInBody(fullQuote, bodyNorm)
+    ? toDisplayQuote(fullQuote)
+    : fallbackQuoteFromSummary(fallback);
 
   const points: string[] = [];
   for (const rawPoint of raw?.points ?? []) {
@@ -696,17 +701,17 @@ function buildCompareDiagram(params: {
       const cellsText = cells.join(" ");
       if (!numbersAllInSet(cellsText, params.bodyNums)) continue;
 
-      const quote = cleanQuote(rawRow.quote);
+      const fullQuote = cleanQuoteFull(rawRow.quote);
       const hasNumbers = extractNumberTokens(cellsText).length > 0;
       if (hasNumbers) {
-        if (!isQuoteInBody(quote, params.bodyNorm)) continue;
-        if (!numbersSubsetOfText(cellsText, quote)) continue;
-      } else if (quote && !isQuoteInBody(quote, params.bodyNorm)) {
-        // An unverifiable optional quote is simply dropped.
+        if (!isQuoteInBody(fullQuote, params.bodyNorm)) continue;
+        if (!numbersSubsetOfText(cellsText, fullQuote)) continue;
       }
 
       const validQuote =
-        quote && isQuoteInBody(quote, params.bodyNorm) ? quote : undefined;
+        fullQuote && isQuoteInBody(fullQuote, params.bodyNorm)
+          ? toDisplayQuote(fullQuote)
+          : undefined;
       rows.push({
         label: rowLabel,
         cells,
@@ -964,6 +969,163 @@ function buildRelationsDiagram(params: {
     ...(params.unit ? { unit: params.unit } : {}),
     items,
     quotes: sanitizeQuotes(raw.quotes, params.bodyNorm),
+  };
+}
+
+const storedBarDatumSchema = z.object({
+  label: z.string(),
+  value: z.number(),
+  unit: z.string().optional(),
+  quote: z.string(),
+  highlight: z.boolean().optional(),
+});
+
+const storedBarGroupSchema = z.object({
+  title: z.string().optional(),
+  unit: z.string().optional(),
+  items: z.array(storedBarDatumSchema),
+});
+
+const storedCompareDiagramSchema = z.object({
+  type: z.literal("compare"),
+  label: z.string(),
+  unit: z.string().optional(),
+  columns: z.array(z.string()),
+  rows: z.array(
+    z.object({
+      label: z.string(),
+      cells: z.array(z.string()),
+      quote: z.string().optional(),
+      focus: z.boolean().optional(),
+    }),
+  ),
+  bars: z.array(storedBarGroupSchema),
+});
+
+const storedBarsDiagramSchema = z.object({
+  type: z.literal("bars"),
+  label: z.string(),
+  unit: z.string().optional(),
+  groups: z.array(storedBarGroupSchema),
+});
+
+const storedCausalDiagramSchema = z.object({
+  type: z.literal("causal"),
+  label: z.string(),
+  unit: z.string().optional(),
+  chain: z.array(
+    z.object({
+      label: z.string(),
+      text: z.string(),
+      role: z.enum(["origin", "middle", "impact"]),
+    }),
+  ),
+  timeline: z.array(
+    z.object({
+      time: z.string(),
+      text: z.string(),
+      tone: z.enum(["neutral", "warn", "ok"]),
+    }),
+  ),
+  quotes: z.array(z.string()),
+});
+
+const storedFlowDiagramSchema = z.object({
+  type: z.literal("flow"),
+  label: z.string(),
+  unit: z.string().optional(),
+  steps: z.array(
+    z.object({
+      title: z.string(),
+      sub: z.string().optional(),
+      key: z.boolean().optional(),
+    }),
+  ),
+});
+
+const storedBeforeAfterDiagramSchema = z.object({
+  type: z.literal("before_after"),
+  label: z.string(),
+  unit: z.string().optional(),
+  items: z.array(
+    z.object({
+      topic: z.string(),
+      before: z.string(),
+      after: z.string(),
+    }),
+  ),
+  quotes: z.array(z.string()),
+});
+
+const storedArgumentDiagramSchema = z.object({
+  type: z.literal("argument"),
+  label: z.string(),
+  unit: z.string().optional(),
+  claim: z.string(),
+  evidence: z.array(z.string()),
+  counterpoints: z.array(z.string()),
+  verdict: z.string(),
+  quotes: z.array(z.string()),
+});
+
+const storedRelationsDiagramSchema = z.object({
+  type: z.literal("relations"),
+  label: z.string(),
+  unit: z.string().optional(),
+  items: z.array(
+    z.object({
+      from: z.string(),
+      relation: z.string(),
+      to: z.string(),
+      note: z.string().optional(),
+      tone: z.enum(["teal", "coral"]),
+    }),
+  ),
+  quotes: z.array(z.string()),
+});
+
+const storedNoneDiagramSchema = z.object({
+  type: z.literal("none"),
+  label: z.string().optional(),
+  reason: z.string(),
+  quote: z.string(),
+  points: z.array(z.string()),
+});
+
+const storedDiagramSchema = z.discriminatedUnion("type", [
+  storedCompareDiagramSchema,
+  storedBarsDiagramSchema,
+  storedCausalDiagramSchema,
+  storedFlowDiagramSchema,
+  storedBeforeAfterDiagramSchema,
+  storedArgumentDiagramSchema,
+  storedRelationsDiagramSchema,
+  storedNoneDiagramSchema,
+]);
+
+export function validateStoredDiagram(raw: unknown): DigestDiagram | null {
+  const parsed = storedDiagramSchema.safeParse(raw);
+  return parsed.success ? (parsed.data as DigestDiagram) : null;
+}
+
+export function parseStoredDiagramJson(
+  rawJson: string,
+  fallback: { summaryJa: string; titleJa: string },
+): DigestDiagram {
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    const validated = validateStoredDiagram(parsed);
+    if (validated) return validated;
+  } catch {
+    // ignore malformed json
+  }
+  const quote =
+    toDisplayQuote(cleanText(fallback.summaryJa)) || fallback.titleJa;
+  return {
+    type: "none",
+    reason: DEFAULT_NONE_REASON,
+    quote,
+    points: [fallback.titleJa],
   };
 }
 

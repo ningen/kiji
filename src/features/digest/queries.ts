@@ -2,18 +2,15 @@ import { and, asc, db, eq, inArray } from "void/db";
 import * as schema from "../../../db/schema";
 import { parseTagsJson } from "../../server/bootstrap";
 import { formatJstDateKey } from "../../shared/time";
-import {
-  DIAGRAM_TYPES,
-  type DigestDiagram,
-  type DigestDto,
-  type DigestItemDto,
-  type DigestMap,
-  type DigestResponseDto,
+import type {
+  DigestDto,
+  DigestItemDto,
+  DigestMap,
+  DigestResponseDto,
 } from "../../shared/digest";
 import {
-  DEFAULT_NONE_REASON,
-  MAX_QUOTE_CHARS,
   buildFallbackDigestMap,
+  parseStoredDiagramJson,
   sanitizeDigestMap,
 } from "./figure";
 
@@ -27,32 +24,6 @@ function parseStringArray(raw: string): string[] {
     // ignore malformed json
   }
   return [];
-}
-
-function parseStoredDiagram(
-  raw: string,
-  fallback: { summaryJa: string; titleJa: string },
-): DigestDiagram {
-  try {
-    const parsed = JSON.parse(raw) as { type?: unknown };
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      typeof parsed.type === "string" &&
-      (DIAGRAM_TYPES as readonly string[]).includes(parsed.type)
-    ) {
-      return parsed as DigestDiagram;
-    }
-  } catch {
-    // ignore malformed json
-  }
-  const quote = fallback.summaryJa.slice(0, MAX_QUOTE_CHARS) || fallback.titleJa;
-  return {
-    type: "none",
-    reason: DEFAULT_NONE_REASON,
-    quote,
-    points: [fallback.titleJa],
-  };
 }
 
 function parseStoredMap(
@@ -124,7 +95,7 @@ export async function getDigestDtoByDate(
     articleTypeLabel: row.articleTypeLabel,
     conclusion: row.conclusion,
     summaryLines: parseStringArray(row.summaryLinesJson).slice(0, 3),
-    diagram: parseStoredDiagram(row.diagramJson, {
+    diagram: parseStoredDiagramJson(row.diagramJson, {
       summaryJa: row.summaryJa,
       titleJa: row.titleJa,
     }),
@@ -189,32 +160,41 @@ export async function setDigestReadState(params: {
   if (uniqueIds.length === 0) return 0;
 
   const nowIso = new Date().toISOString();
-  await db
+  const updatedRows = await db
     .update(schema.articles)
     .set({ isRead: params.read ? 1 : 0 })
-    .where(inArray(schema.articles.id, uniqueIds));
+    .where(
+      and(
+        inArray(schema.articles.id, uniqueIds),
+        eq(schema.articles.status, "saved"),
+      ),
+    )
+    .returning({ id: schema.articles.id });
+  const updatedIds = updatedRows.map((row) => row.id);
 
-  const dateKey = params.dateKey ?? formatJstDateKey();
-  const digestRows = await db
-    .select({ id: schema.digests.id })
-    .from(schema.digests)
-    .where(eq(schema.digests.dateKey, dateKey))
-    .limit(1);
-  const digest = digestRows[0];
-  if (digest) {
-    await db
-      .update(schema.digestItems)
-      .set({
-        isRead: params.read ? 1 : 0,
-        checkedAt: params.read ? nowIso : null,
-      })
-      .where(
-        and(
-          eq(schema.digestItems.digestId, digest.id),
-          inArray(schema.digestItems.articleId, uniqueIds),
-        ),
-      );
+  if (updatedIds.length > 0) {
+    const dateKey = params.dateKey ?? formatJstDateKey();
+    const digestRows = await db
+      .select({ id: schema.digests.id })
+      .from(schema.digests)
+      .where(eq(schema.digests.dateKey, dateKey))
+      .limit(1);
+    const digest = digestRows[0];
+    if (digest) {
+      await db
+        .update(schema.digestItems)
+        .set({
+          isRead: params.read ? 1 : 0,
+          checkedAt: params.read ? nowIso : null,
+        })
+        .where(
+          and(
+            eq(schema.digestItems.digestId, digest.id),
+            inArray(schema.digestItems.articleId, updatedIds),
+          ),
+        );
+    }
   }
 
-  return uniqueIds.length;
+  return updatedIds.length;
 }

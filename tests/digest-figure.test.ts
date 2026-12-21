@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_BAR_GROUPS,
   MAX_DIAGRAM_NODES,
   MAX_EVIDENCE_CHARS,
   MAX_LABEL_CHARS,
+  MAX_QUOTE_CHARS,
   MAX_RELATION_NOTE_CHARS,
   MAX_TABLE_COLUMNS,
   MAX_TABLE_ROWS,
   MAX_TIMELINE_POINTS,
   buildFallbackFigure,
+  parseStoredDiagramJson,
   sanitizeArticleFigure,
   sanitizeDigestMap,
+  validateStoredDiagram,
 } from "../src/features/digest/figure";
 
 const fallback = {
@@ -652,5 +656,152 @@ describe("today's map validation", () => {
     expect(map.groups).toHaveLength(1);
     expect(map.groups[0]?.articleIds).toEqual(["a", "b", "c", "d"]);
     expect(map.relations).toEqual([]);
+  });
+});
+
+
+describe("quote validation and bar group limits", () => {
+  it("validates long quotes against the body before truncating for display", () => {
+    const longQuote = `Start ${"word ".repeat(60)}148 ms end`;
+    expect(longQuote.length).toBeGreaterThan(MAX_QUOTE_CHARS);
+    const result = sanitizeArticleFigure(
+      {
+        articleType: "ベンチマーク",
+        type: "bars",
+        confidence: 0.9,
+        label: "速度",
+        conclusion: "結論。",
+        summaryLines: ["a", "b", "c"],
+        bars: {
+          groups: [
+            {
+              items: [
+                {
+                  label: "Engine A",
+                  value: 148,
+                  quote: longQuote,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      longQuote,
+      fallback,
+    );
+    expect(result.diagram.type).toBe("bars");
+    if (result.diagram.type === "bars") {
+      const item = result.diagram.groups[0]?.items[0];
+      expect(item?.value).toBe(148);
+      expect(item?.quote.length ?? 0).toBeLessThanOrEqual(MAX_QUOTE_CHARS);
+    }
+  });
+
+  it("rejects a long quote whose full text is absent from the body", () => {
+    const prefix = `Start ${"word ".repeat(60)}`;
+    const body = `${prefix}148 ms end`;
+    const fabricated = `${prefix}148 ms other`;
+    const result = sanitizeArticleFigure(
+      {
+        articleType: "ベンチマーク",
+        type: "bars",
+        confidence: 0.9,
+        label: "速度",
+        conclusion: "結論。",
+        summaryLines: ["a", "b", "c"],
+        bars: {
+          groups: [
+            {
+              items: [
+                { label: "Engine A", value: 148, quote: fabricated },
+              ],
+            },
+          ],
+        },
+      },
+      body,
+      fallback,
+    );
+    expect(result.diagram.type).toBe("none");
+  });
+
+  it("caps bar groups at the same limit stated in the prompt", () => {
+    const body = "10 units 20 units 30 units";
+    const group = (value: number) => ({
+      title: "g",
+      items: [{ label: "Item", value, quote: "10 units 20 units 30 units" }],
+    });
+    const result = sanitizeArticleFigure(
+      {
+        articleType: "比較",
+        type: "bars",
+        confidence: 0.9,
+        label: "比較",
+        conclusion: "結論。",
+        summaryLines: ["a", "b", "c"],
+        bars: { groups: [group(10), group(20), group(30)] },
+      },
+      body,
+      fallback,
+    );
+    expect(result.diagram.type).toBe("bars");
+    if (result.diagram.type === "bars") {
+      expect(result.diagram.groups.length).toBeLessThanOrEqual(MAX_BAR_GROUPS);
+      expect(result.diagram.groups).toHaveLength(MAX_BAR_GROUPS);
+    }
+  });
+});
+
+describe("stored diagram validation", () => {
+  it("validates stored diagram JSON with type-specific zod schemas", () => {
+    const valid = {
+      type: "compare",
+      label: "比較",
+      columns: ["Latency"],
+      rows: [
+        {
+          label: "Engine A",
+          cells: ["148 ms"],
+          quote: "Engine A: 148 ms",
+          focus: true,
+        },
+      ],
+      bars: [
+        {
+          items: [
+            {
+              label: "Engine A",
+              value: 148,
+              unit: "ms",
+              quote: "Engine A: 148 ms",
+              highlight: true,
+            },
+          ],
+        },
+      ],
+    };
+    expect(validateStoredDiagram(valid)?.type).toBe("compare");
+    expect(
+      validateStoredDiagram({ type: "bars", label: "x", groups: "broken" }),
+    ).toBeNull();
+    expect(validateStoredDiagram({ type: "unknown" })).toBeNull();
+  });
+
+  it("falls back to none when stored diagram JSON is malformed", () => {
+    const fallbackDiagram = parseStoredDiagramJson(
+      JSON.stringify({ type: "causal", label: "x", chain: "broken" }),
+      { summaryJa: "保存済みの要約です。", titleJa: "保存済みタイトル" },
+    );
+    expect(fallbackDiagram.type).toBe("none");
+    if (fallbackDiagram.type === "none") {
+      expect(fallbackDiagram.quote).toContain("保存済みの要約");
+      expect(fallbackDiagram.reason).not.toContain("失敗");
+    }
+
+    const invalidJson = parseStoredDiagramJson("not json", {
+      summaryJa: "",
+      titleJa: "タイトル",
+    });
+    expect(invalidJson.type).toBe("none");
   });
 });
