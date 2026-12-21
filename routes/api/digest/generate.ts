@@ -4,13 +4,17 @@ import {
   GeminiNotConfiguredError,
   GeminiUpstreamError,
 } from "../../../src/features/llm/gemini";
-import { runDigestGeneration } from "../../../src/features/digest/generate";
+import {
+  MANUAL_GENERATION_TIME_BUDGET_MS,
+  runDigestGeneration,
+} from "../../../src/features/digest/generate";
 
 export const POST = defineHandler(async (c) => {
   try {
     const result = await runDigestGeneration({
       geminiApiKey: env.GEMINI_API_KEY,
       generatedBy: "manual",
+      timeBudgetMs: MANUAL_GENERATION_TIME_BUDGET_MS,
     });
     return result;
   } catch (err) {

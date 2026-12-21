@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { and, db, desc, eq, inArray, or } from "void/db";
+import { and, db, desc, eq, inArray, or, type BatchItem } from "void/db";
 import * as schema from "../../../db/schema";
 import { getJstParts } from "../../shared/time";
 import type {
@@ -14,6 +14,8 @@ import {
   sanitizeDigestMap,
   type DigestMapArticleRef,
 } from "./figure";
+import { planGeminiCallBudget } from "./deadline";
+import { resolveCheckedAt } from "./items";
 import {
   GEMINI_MODELS,
   GeminiNotConfiguredError,
@@ -22,6 +24,7 @@ import {
 import { ensureSeeded } from "../../server/bootstrap";
 
 export const MAX_DIGEST_ARTICLES = 12;
+export const MANUAL_GENERATION_TIME_BUDGET_MS = 55_000;
 const MAX_ARTICLE_PROMPT_CHARS = 12_000;
 
 const stringArraySchema = {
@@ -312,6 +315,7 @@ export async function generateArticleFigureWithGemini(params: {
   apiKey: string;
   article: DigestArticleSource;
   fetcher?: typeof fetch;
+  timeoutMs?: number;
 }): Promise<DigestArticleFigure> {
   const { bodyText, validationText } = buildArticlePromptText(params.article);
 
@@ -365,7 +369,7 @@ none: { reason: 図にしなかった理由（「図解失敗」等の表現は�
     apiKey: params.apiKey,
     prompt,
     temperature: 0.15,
-    timeoutMs: 45_000,
+    timeoutMs: params.timeoutMs ?? 45_000,
     fetcher: params.fetcher,
     schema: z.unknown(),
     responseSchema: articleFigureResponseSchema as unknown as Record<
@@ -386,6 +390,7 @@ export async function generateDigestMapWithGemini(params: {
   apiKey: string;
   articles: DigestMapArticleRef[];
   fetcher?: typeof fetch;
+  timeoutMs?: number;
 }): Promise<DigestMap> {
   if (params.articles.length === 0) {
     return buildFallbackDigestMap(params.articles);
@@ -417,7 +422,7 @@ ${list}
     apiKey: params.apiKey,
     prompt,
     temperature: 0.15,
-    timeoutMs: 30_000,
+    timeoutMs: params.timeoutMs ?? 30_000,
     fetcher: params.fetcher,
     schema: z.unknown(),
     responseSchema: digestMapResponseSchema as unknown as Record<
@@ -447,6 +452,7 @@ export async function runDigestGeneration(params: {
   generatedBy: "cron" | "manual";
   fetcher?: typeof fetch;
   now?: Date;
+  timeBudgetMs?: number;
 }): Promise<DigestGenerateResultDto> {
   await ensureSeeded();
 
@@ -454,20 +460,29 @@ export async function runDigestGeneration(params: {
   const nowIso = now.toISOString();
   const dateKey = buildDigestId(now);
   const title = formatDigestTitle(now);
+  const deadlineAt =
+    params.timeBudgetMs && params.timeBudgetMs > 0
+      ? Date.now() + params.timeBudgetMs
+      : null;
 
   const existingDigestRows = await db
     .select({ id: schema.digests.id })
     .from(schema.digests)
     .where(eq(schema.digests.id, dateKey))
     .limit(1);
-  const existingItemIds = existingDigestRows[0]
-    ? (
-        await db
-          .select({ articleId: schema.digestItems.articleId })
-          .from(schema.digestItems)
-          .where(eq(schema.digestItems.digestId, dateKey))
-      ).map((row) => row.articleId)
+  const existingItems = existingDigestRows[0]
+    ? await db
+        .select({
+          articleId: schema.digestItems.articleId,
+          checkedAt: schema.digestItems.checkedAt,
+        })
+        .from(schema.digestItems)
+        .where(eq(schema.digestItems.digestId, dateKey))
     : [];
+  const existingItemIds = existingItems.map((row) => row.articleId);
+  const existingCheckedAtByArticleId = new Map(
+    existingItems.map((row) => [row.articleId, row.checkedAt]),
+  );
 
   // Same-day regeneration keeps today's issue cohort (even if already checked)
   // and adds any newly saved unread articles.
@@ -507,11 +522,18 @@ export async function runDigestGeneration(params: {
   const figures = new Array<DigestArticleFigure | null>(rows.length).fill(null);
 
   if (rows.length > 0) {
-    const mapPromise = generateDigestMapWithGemini({
-      apiKey,
-      articles: articleRefs,
-      fetcher: params.fetcher,
-    }).catch(() => buildFallbackDigestMap(articleRefs));
+    const mapBudget = planGeminiCallBudget({
+      deadlineAt,
+      defaultTimeoutMs: 30_000,
+    });
+    const mapPromise = mapBudget.allowed
+      ? generateDigestMapWithGemini({
+          apiKey,
+          articles: articleRefs,
+          fetcher: params.fetcher,
+          timeoutMs: mapBudget.timeoutMs,
+        }).catch(() => buildFallbackDigestMap(articleRefs))
+      : Promise.resolve(buildFallbackDigestMap(articleRefs));
 
     let nextIndex = 0;
     const workerCount = Math.min(3, rows.length);
@@ -520,6 +542,21 @@ export async function runDigestGeneration(params: {
         const idx = nextIndex++;
         if (idx >= rows.length) return;
         const row = rows[idx]!;
+        const budget = planGeminiCallBudget({
+          deadlineAt,
+          defaultTimeoutMs: 45_000,
+        });
+        if (!budget.allowed) {
+          figures[idx] = buildFallbackFigure(
+            {
+              title: row.titleJa,
+              summary: row.summaryJa,
+              sourceName: row.sourceName,
+            },
+            { reason: GENERATION_FALLBACK_REASON },
+          );
+          continue;
+        }
         try {
           figures[idx] = await generateArticleFigureWithGemini({
             apiKey,
@@ -535,6 +572,7 @@ export async function runDigestGeneration(params: {
               deepCoreJa: row.deepCoreJa,
             },
             fetcher: params.fetcher,
+            timeoutMs: budget.timeoutMs,
           });
         } catch {
           figures[idx] = buildFallbackFigure(
@@ -555,44 +593,50 @@ export async function runDigestGeneration(params: {
     map = await mapPromise;
   }
 
-  if (existingDigestRows[0]) {
-    await db
-      .update(schema.digests)
-      .set({
-        title,
-        mapJson: JSON.stringify(map),
-        articleCount: rows.length,
-        generatedBy: params.generatedBy,
-        generatedAt: nowIso,
-        updatedAt: nowIso,
-      })
-      .where(eq(schema.digests.id, dateKey));
-  } else {
-    await db.insert(schema.digests).values({
+  const mapJson = JSON.stringify(map);
+  const digestUpsert = db
+    .insert(schema.digests)
+    .values({
       id: dateKey,
       dateKey,
       title,
-      mapJson: JSON.stringify(map),
+      mapJson,
       articleCount: rows.length,
       generatedBy: params.generatedBy,
       generatedAt: nowIso,
       updatedAt: nowIso,
+    })
+    .onConflictDoUpdate({
+      target: schema.digests.id,
+      set: {
+        title,
+        mapJson,
+        articleCount: rows.length,
+        generatedBy: params.generatedBy,
+        generatedAt: nowIso,
+        updatedAt: nowIso,
+      },
     });
-  }
 
-  // Same-day regeneration replaces today's items (one digest per JST date).
-  await db
+  // Same-day regeneration replaces today's items in one D1 batch so readers
+  // never observe a partial digest.
+  const deleteItems = db
     .delete(schema.digestItems)
     .where(eq(schema.digestItems.digestId, dateKey));
 
-  for (let idx = 0; idx < rows.length; idx++) {
-    const row = rows[idx]!;
+  const itemStatements = rows.map((row, idx) => {
     const figure = figures[idx] ?? buildFallbackFigure({
       title: row.titleJa,
       summary: row.summaryJa,
       sourceName: row.sourceName,
     });
-    await db.insert(schema.digestItems).values({
+    const isRead = row.isRead === 1;
+    const checkedAt = resolveCheckedAt({
+      isRead,
+      existingCheckedAt: existingCheckedAtByArticleId.get(row.id),
+      nowIso,
+    });
+    const values = {
       id: `${dateKey}_${row.id}`,
       digestId: dateKey,
       articleId: row.id,
@@ -607,11 +651,44 @@ export async function runDigestGeneration(params: {
       conclusion: figure.conclusion,
       summaryLinesJson: JSON.stringify(figure.summaryLines),
       diagramJson: JSON.stringify(figure.diagram),
-      isRead: row.isRead === 1 ? 1 : 0,
-      checkedAt: null,
+      isRead: isRead ? 1 : 0,
+      checkedAt,
       createdAt: nowIso,
-    });
-  }
+    };
+    return db
+      .insert(schema.digestItems)
+      .values(values)
+      .onConflictDoUpdate({
+        target: schema.digestItems.id,
+        set: {
+          digestId: values.digestId,
+          articleId: values.articleId,
+          position: values.position,
+          titleJa: values.titleJa,
+          sourceName: values.sourceName,
+          url: values.url,
+          summaryJa: values.summaryJa,
+          tagsJson: values.tagsJson,
+          publishedAt: values.publishedAt,
+          articleTypeLabel: values.articleTypeLabel,
+          conclusion: values.conclusion,
+          summaryLinesJson: values.summaryLinesJson,
+          diagramJson: values.diagramJson,
+          isRead: values.isRead,
+          checkedAt: values.checkedAt,
+          createdAt: values.createdAt,
+        },
+      });
+  });
+
+  const batchStatements: BatchItem<"sqlite">[] = [
+    digestUpsert,
+    deleteItems,
+    ...itemStatements,
+  ];
+  await db.batch(
+    batchStatements as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]],
+  );
 
   return {
     dateKey,
