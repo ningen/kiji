@@ -40,7 +40,7 @@ export class GeminiUpstreamError extends Error {
   }
 }
 
-async function callGeminiJson<T>(params: {
+export async function callGeminiJson<T>(params: {
   model: GeminiModelName;
   apiKey: string;
   prompt: string;

@@ -31,6 +31,24 @@ export function formatHeaderDate(date: Date = new Date()): string {
   return `${month}月${day}日`;
 }
 
+export function formatJstDateKey(date: Date = new Date()): string {
+  const { year, month, day } = getJstParts(date);
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+export function formatJstDateLabel(dateKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!match) return dateKey;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const weekday = new Intl.DateTimeFormat("ja-JP", {
+    timeZone: "Asia/Tokyo",
+    weekday: "short",
+  }).format(new Date(Date.UTC(year, month - 1, day, 3)));
+  return `${year}年${month}月${day}日（${weekday}）`;
+}
+
 export function formatJstTime(iso: string | null): string {
   if (!iso) return "—";
   const parsed = new Date(iso);
