@@ -69,3 +69,38 @@ export const swipeEvents = sqliteTable("swipe_events", {
   action: text("action").notNull(), // 'save' | 'skip'
   createdAt: text("created_at").notNull(),
 });
+
+export const digests = sqliteTable("digests", {
+  id: text("id").primaryKey(), // JST date key (YYYY-MM-DD)
+  dateKey: text("date_key").notNull().unique(),
+  title: text("title").notNull(),
+  mapJson: text("map_json").notNull().default("{}"),
+  articleCount: integer("article_count").notNull().default(0),
+  generatedBy: text("generated_by").notNull().default("cron"), // 'cron' | 'manual'
+  generatedAt: text("generated_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const digestItems = sqliteTable("digest_items", {
+  id: text("id").primaryKey(),
+  digestId: text("digest_id")
+    .notNull()
+    .references(() => digests.id, { onDelete: "cascade" }),
+  articleId: text("article_id")
+    .notNull()
+    .references(() => articles.id, { onDelete: "cascade" }),
+  position: integer("position").notNull(),
+  titleJa: text("title_ja").notNull(),
+  sourceName: text("source_name").notNull(),
+  url: text("url").notNull(),
+  summaryJa: text("summary_ja").notNull(),
+  tagsJson: text("tags_json").notNull().default("[]"),
+  publishedAt: text("published_at"),
+  articleTypeLabel: text("article_type_label").notNull().default("読み物"),
+  conclusion: text("conclusion").notNull(),
+  summaryLinesJson: text("summary_lines_json").notNull().default("[]"),
+  diagramJson: text("diagram_json").notNull(),
+  isRead: integer("is_read").notNull().default(0),
+  checkedAt: text("checked_at"),
+  createdAt: text("created_at").notNull(),
+});
