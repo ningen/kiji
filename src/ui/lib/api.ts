@@ -15,6 +15,10 @@ import type {
   SwipeAction,
   TagWeightDto,
 } from "../../shared/types";
+import type {
+  DigestGenerateResultDto,
+  DigestResponseDto,
+} from "../../shared/digest";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -206,5 +210,28 @@ export const kijiApi = {
 
   triggerCollect(): Promise<CollectResultDto> {
     return requestJson<CollectResultDto>("/api/collect", { method: "POST" });
+  },
+
+  getDigest(): Promise<DigestResponseDto> {
+    return requestJson<DigestResponseDto>("/api/digest");
+  },
+
+  generateDigest(): Promise<DigestGenerateResultDto> {
+    return requestJson<DigestGenerateResultDto>("/api/digest/generate", {
+      method: "POST",
+    });
+  },
+
+  setDigestRead(
+    articleIds: string[],
+    read: boolean,
+  ): Promise<{ ok: boolean; updatedCount: number }> {
+    return requestJson<{ ok: boolean; updatedCount: number }>(
+      "/api/digest/read",
+      {
+        method: "POST",
+        body: JSON.stringify({ articleIds, read }),
+      },
+    );
   },
 };

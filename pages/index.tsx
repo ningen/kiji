@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { formatHeaderDate } from "../src/shared/time";
+import { formatHeaderDate, formatJstDateKey } from "../src/shared/time";
 import type {
   ArticleCardDto,
   ArticleDeepNote,
@@ -8,6 +8,8 @@ import type {
   SourceDto,
   TagWeightDto,
 } from "../src/shared/types";
+import type { DigestDto } from "../src/shared/digest";
+import { DigestScreen } from "../src/ui/components/DigestScreen";
 import { FeedScreen } from "../src/ui/components/FeedScreen";
 import { ReaderView } from "../src/ui/components/ReaderView";
 import { SavedScreen } from "../src/ui/components/SavedScreen";
@@ -24,6 +26,12 @@ export default function IndexPage() {
   const [totalCount, setTotalCount] = useState(0);
   const [completedCount, setCompletedCount] = useState(0);
   const [savedItems, setSavedItems] = useState<ArticleCardDto[]>([]);
+  const [digest, setDigest] = useState<DigestDto | null>(null);
+  const [todayKey, setTodayKey] = useState<string>(() => formatJstDateKey());
+  const [savedUnreadCount, setSavedUnreadCount] = useState(0);
+  const [digestOpen, setDigestOpen] = useState(false);
+  const [digestGenerating, setDigestGenerating] = useState(false);
+  const [digestError, setDigestError] = useState<string | null>(null);
   const [profile, setProfile] = useState<ProfileDto | null>(null);
   const [sources, setSources] = useState<SourceDto[]>([]);
   const [tagWeights, setTagWeights] = useState<TagWeightDto[]>([]);
@@ -55,16 +63,20 @@ export default function IndexPage() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [feedRes, savedRes, profileRes] = await Promise.all([
+      const [feedRes, savedRes, profileRes, digestRes] = await Promise.all([
         kijiApi.getFeed(),
         kijiApi.getSaved(),
         kijiApi.getProfile(),
+        kijiApi.getDigest(),
       ]);
       setDateLabel(feedRes.dateLabel);
       setCards(feedRes.cards);
       setTotalCount(feedRes.totalCount);
       setCompletedCount(feedRes.completedCount);
       setSavedItems(savedRes.items);
+      setDigest(digestRes.digest);
+      setTodayKey(digestRes.todayKey);
+      setSavedUnreadCount(digestRes.savedUnreadCount);
       setProfile(profileRes.profile);
       setSources(profileRes.sources);
       setTagWeights(profileRes.tagWeights);
@@ -110,6 +122,9 @@ export default function IndexPage() {
             ...prev,
           ];
         });
+        if (!article.isRead) {
+          setSavedUnreadCount((prev) => prev + 1);
+        }
       } else {
         setSavedItems((prev) => prev.filter((item) => item.id !== article.id));
         showUndoToast(article, "skip");
@@ -135,6 +150,9 @@ export default function IndexPage() {
       const alreadySaved = savedIds.has(article.id);
       if (alreadySaved) {
         setSavedItems((prev) => prev.filter((item) => item.id !== article.id));
+        if (!article.isRead) {
+          setSavedUnreadCount((prev) => Math.max(0, prev - 1));
+        }
         try {
           await kijiApi.swipeArticle(article.id, "undo");
         } catch {
@@ -152,6 +170,9 @@ export default function IndexPage() {
         },
         ...prev,
       ]);
+      if (!article.isRead) {
+        setSavedUnreadCount((prev) => prev + 1);
+      }
       try {
         await kijiApi.swipeArticle(article.id, "save");
       } catch {
@@ -195,6 +216,22 @@ export default function IndexPage() {
           item.id === article.id ? { ...item, isRead: nextRead } : item,
         ),
       );
+      setDigest((prev) => {
+        if (!prev) return prev;
+        const items = prev.items.map((item) =>
+          item.articleId === article.id
+            ? { ...item, isRead: nextRead }
+            : item,
+        );
+        return {
+          ...prev,
+          items,
+          checkedCount: items.filter((item) => item.isRead).length,
+        };
+      });
+      setSavedUnreadCount((prev) =>
+        Math.max(0, prev + (nextRead ? -1 : 1)),
+      );
       setReaderArticle((prev) =>
         prev && prev.id === article.id ? { ...prev, isRead: nextRead } : prev,
       );
@@ -214,6 +251,9 @@ export default function IndexPage() {
     async (article: ArticleCardDto) => {
       setReaderArticle(null);
       setSavedItems((prev) => prev.filter((item) => item.id !== article.id));
+      if (!article.isRead) {
+        setSavedUnreadCount((prev) => Math.max(0, prev - 1));
+      }
       try {
         await kijiApi.swipeArticle(article.id, "unsave");
       } catch {
@@ -222,6 +262,62 @@ export default function IndexPage() {
     },
     [loadAll],
   );
+
+  const handleSetDigestRead = useCallback(
+    async (articleIds: string[], read: boolean) => {
+      if (articleIds.length === 0) return;
+      const idSet = new Set(articleIds);
+      setDigest((prev) => {
+        if (!prev) return prev;
+        const items = prev.items.map((item) =>
+          idSet.has(item.articleId) ? { ...item, isRead: read } : item,
+        );
+        return {
+          ...prev,
+          items,
+          checkedCount: items.filter((item) => item.isRead).length,
+        };
+      });
+      setSavedItems((prev) =>
+        prev.map((item) =>
+          idSet.has(item.id) ? { ...item, isRead: read } : item,
+        ),
+      );
+      try {
+        await kijiApi.setDigestRead(articleIds, read);
+        const fresh = await kijiApi.getDigest();
+        setDigest(fresh.digest);
+        setSavedUnreadCount(fresh.savedUnreadCount);
+        setTodayKey(fresh.todayKey);
+        setDigestError(null);
+      } catch (err) {
+        setDigestError(
+          err instanceof Error ? err.message : "読了状態の更新に失敗しました",
+        );
+        void loadAll();
+      }
+    },
+    [loadAll],
+  );
+
+  const handleGenerateDigest = useCallback(async () => {
+    if (digestGenerating) return;
+    setDigestGenerating(true);
+    setDigestError(null);
+    try {
+      await kijiApi.generateDigest();
+      const fresh = await kijiApi.getDigest();
+      setDigest(fresh.digest);
+      setSavedUnreadCount(fresh.savedUnreadCount);
+      setTodayKey(fresh.todayKey);
+    } catch (err) {
+      setDigestError(
+        err instanceof Error ? err.message : "まとめ号の生成に失敗しました",
+      );
+    } finally {
+      setDigestGenerating(false);
+    }
+  }, [digestGenerating]);
 
   const handleDeepNoteLoaded = useCallback(
     (articleId: string, note: ArticleDeepNote) => {
@@ -316,12 +412,17 @@ export default function IndexPage() {
       const tagName = (e.target as HTMLElement | null)?.tagName;
       if (tagName === "TEXTAREA" || tagName === "INPUT") return;
 
+      if (e.key === "Escape" && digestOpen) {
+        setDigestOpen(false);
+        return;
+      }
+
       if (e.key === "Escape" && readerArticle) {
         setReaderArticle(null);
         return;
       }
 
-      if (tab !== "feed" || readerArticle) return;
+      if (tab !== "feed" || readerArticle || digestOpen) return;
       const top = cards[0];
       if (!top) return;
 
@@ -336,7 +437,7 @@ export default function IndexPage() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [tab, cards, readerArticle, handleSwipe]);
+  }, [tab, cards, readerArticle, digestOpen, handleSwipe]);
 
   return (
     <div className="kiji-shell">
@@ -366,7 +467,16 @@ export default function IndexPage() {
           <SavedScreen
             items={savedItems}
             loading={loading}
+            digest={digest}
+            savedUnreadCount={savedUnreadCount}
+            digestGenerating={digestGenerating}
+            digestError={digestError}
             onOpenReader={setReaderArticle}
+            onOpenDigest={() => {
+              setDigestError(null);
+              setDigestOpen(true);
+            }}
+            onGenerateDigest={() => void handleGenerateDigest()}
           />
         )}
 
@@ -381,6 +491,23 @@ export default function IndexPage() {
             onTagAction={handleTagAction}
             onSourcesChanged={handleSourcesChanged}
             onCollectNow={handleCollectNow}
+          />
+        )}
+
+        {digestOpen && (
+          <DigestScreen
+            digest={digest}
+            todayKey={todayKey}
+            savedUnreadCount={savedUnreadCount}
+            generating={digestGenerating}
+            error={digestError}
+            onClose={() => setDigestOpen(false)}
+            onRegenerate={() => void handleGenerateDigest()}
+            onSetRead={handleSetDigestRead}
+            onGoFeed={() => {
+              setDigestOpen(false);
+              setTab("feed");
+            }}
           />
         )}
 
