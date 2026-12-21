@@ -544,7 +544,7 @@ export default function IndexPage() {
             onClick={() => setTab("feed")}
           >
             <span>今日</span>
-            <span className="nav-dot" aria-hidden="true" />
+            <span className="nav-bar" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -552,7 +552,7 @@ export default function IndexPage() {
             onClick={() => setTab("saved")}
           >
             <span>保存</span>
-            <span className="nav-dot" aria-hidden="true" />
+            <span className="nav-bar" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -560,7 +560,7 @@ export default function IndexPage() {
             onClick={() => setTab("subscriptions")}
           >
             <span>購読・興味</span>
-            <span className="nav-dot" aria-hidden="true" />
+            <span className="nav-bar" aria-hidden="true" />
           </button>
         </nav>
       </div>

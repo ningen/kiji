@@ -349,7 +349,7 @@ export function SubscriptionsScreen({
                 <button
                   type="button"
                   className="text-link"
-                  style={{ minHeight: 32, padding: 0, fontSize: 12 }}
+                  style={{ fontSize: 12 }}
                   onClick={() => void onTagAction({ action: "reset_all" })}
                 >
                   リセット
@@ -517,7 +517,7 @@ export function SubscriptionsScreen({
         {subTab === "sources" ? (
           <button
             type="button"
-            className="text-link text-link--accent"
+            className="pill-btn pill-btn--accent"
             onClick={openAddSheet}
           >
             ＋ ブログを追加
@@ -525,7 +525,7 @@ export function SubscriptionsScreen({
         ) : (
           <button
             type="button"
-            className="text-link"
+            className="pill-btn"
             onClick={() => setLearningLogOpen(true)}
           >
             学習ログ →
@@ -618,7 +618,7 @@ export function SubscriptionsScreen({
             <button
               type="submit"
               className="text-link text-link--accent"
-              style={{ minHeight: 36, padding: "0 4px" }}
+              style={{ padding: "0 8px" }}
               disabled={discovering || !urlInput.trim()}
             >
               {discovering ? "検出中…" : "検出"}
@@ -814,7 +814,6 @@ export function SubscriptionsScreen({
                             <button
                               type="button"
                               className="text-link text-link--accent"
-                              style={{ minHeight: 36, padding: 0 }}
                               onClick={() => void handleSaveEditSource(src.id)}
                             >
                               保存
@@ -822,7 +821,6 @@ export function SubscriptionsScreen({
                             <button
                               type="button"
                               className="text-link"
-                              style={{ minHeight: 36, padding: 0 }}
                               onClick={() => void handleRetrySource(src.id)}
                             >
                               今すぐ再取得
@@ -831,7 +829,6 @@ export function SubscriptionsScreen({
                           <button
                             type="button"
                             className="text-link text-link--error"
-                            style={{ minHeight: 36, padding: 0 }}
                             onClick={() => void handleDeleteSource(src.id)}
                           >
                             削除
@@ -883,8 +880,7 @@ export function SubscriptionsScreen({
               </span>
               <button
                 type="button"
-                className="text-link text-link--accent text-link--underline"
-                style={{ minHeight: 36, padding: 0 }}
+                className="pill-btn pill-btn--accent"
                 disabled={collecting}
                 onClick={onCollectNow}
               >
@@ -913,8 +909,7 @@ export function SubscriptionsScreen({
                   <span className="section-label">関心テーマ</span>
                   <button
                     type="button"
-                    className="text-link text-link--accent"
-                    style={{ minHeight: 34, padding: 0, fontSize: 12.5 }}
+                    className="pill-btn pill-btn--accent"
                     onClick={() => setAddingTopic((v) => !v)}
                   >
                     ＋ テーマを追加
@@ -940,7 +935,7 @@ export function SubscriptionsScreen({
                     <button
                       type="submit"
                       className="text-link text-link--accent"
-                      style={{ minHeight: 36, padding: "0 4px" }}
+                      style={{ padding: "0 8px" }}
                     >
                       追加
                     </button>
@@ -1036,7 +1031,7 @@ export function SubscriptionsScreen({
                     <button
                       type="submit"
                       className="text-link text-link--accent"
-                      style={{ minHeight: 36, padding: "0 4px" }}
+                      style={{ padding: "0 8px" }}
                     >
                       追加
                     </button>
@@ -1092,7 +1087,7 @@ export function SubscriptionsScreen({
                       <button
                         type="submit"
                         className="text-link text-link--accent"
-                        style={{ minHeight: 36, padding: "0 4px" }}
+                        style={{ padding: "0 8px" }}
                       >
                         追加
                       </button>

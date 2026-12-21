@@ -3,8 +3,8 @@
   "short_name": "kiji",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#FAFAFA",
-  "theme_color": "#FAFAFA",
+  "background_color": "#F4F6F8",
+  "theme_color": "#F4F6F8",
   "icons": [
     {
       "src": "/icon.svg",

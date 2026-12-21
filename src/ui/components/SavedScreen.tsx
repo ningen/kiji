@@ -50,7 +50,7 @@ export function SavedScreen({
     <section className="screen" aria-label="保存した記事">
       <header className="topbar">
         <h1 className="topbar-title">保存</h1>
-        <span className="topbar-meta">{items.length}件</span>
+        <span className="topbar-pill">{items.length}件</span>
       </header>
 
       <div className="subtabs" role="tablist" aria-label="保存フィルター">

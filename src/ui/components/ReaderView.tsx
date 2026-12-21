@@ -1,3 +1,4 @@
+import { ArrowLeft, ExternalLink } from "lucide-react";
 import type {
   ArticleCardDto,
   ArticleDeepNote,
@@ -29,18 +30,20 @@ export function ReaderView({
   return (
     <div className="reader-overlay" role="region" aria-label="保存記事リーダー">
       <header className="reader-topbar">
-        <button type="button" className="text-link" onClick={onClose}>
-          ← 保存へ戻る
+        <button type="button" className="pill-btn" onClick={onClose}>
+          <ArrowLeft size={14} strokeWidth={2} aria-hidden="true" />
+          <span>保存へ戻る</span>
         </button>
 
         <div className="reader-topbar-right">
           <a
-            className="text-link"
+            className="pill-btn"
             href={article.url}
             target="_blank"
             rel="noreferrer noopener"
           >
-            元記事 ↗
+            <span>元記事</span>
+            <ExternalLink size={12} strokeWidth={2} aria-hidden="true" />
           </a>
         </div>
       </header>
@@ -55,29 +58,30 @@ export function ReaderView({
         />
       </div>
 
-      <footer className="letter-actions" style={{ paddingBottom: "calc(8px + env(safe-area-inset-bottom))" }}>
+      <footer className="reader-actionbar">
         <button
           type="button"
-          className="letter-act-btn letter-act-btn--accent"
-          onClick={() => onToggleRead(article)}
-        >
-          {article.isRead ? "未読に戻す" : "読了にする"}
-        </button>
-        <button
-          type="button"
-          className="letter-act-btn"
+          className="letter-act-btn letter-act-btn--ghost"
           onClick={() => onUnsave(article)}
         >
           保存解除
         </button>
         <a
-          className="letter-act-btn"
+          className="letter-act-btn letter-act-btn--origin"
           href={article.url}
           target="_blank"
           rel="noreferrer noopener"
         >
-          元記事 ↗
+          <span>元記事</span>
+          <ExternalLink size={12} strokeWidth={2} aria-hidden="true" />
         </a>
+        <button
+          type="button"
+          className={`letter-act-btn ${article.isRead ? "letter-act-btn--ghost" : "letter-act-btn--save"}`}
+          onClick={() => onToggleRead(article)}
+        >
+          {article.isRead ? "未読に戻す" : "読了にする"}
+        </button>
       </footer>
     </div>
   );
